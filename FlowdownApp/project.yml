@@ -28,6 +28,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
     postBuildScripts:
       - name: Bundle aria2c if available
+        basedOnDependencyAnalysis: false
         script: |
           HELPERS_DIR="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
           mkdir -p "${HELPERS_DIR}"
@@ -38,3 +39,25 @@ targets:
             cp -f "/usr/local/bin/aria2c" "${HELPERS_DIR}/aria2c"
             chmod +x "${HELPERS_DIR}/aria2c"
           fi
+  FlowdownTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Flowdown
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.flowdown.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Flowdown.app/Contents/MacOS/Flowdown"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Flowdown:
+    build:
+      targets:
+        Flowdown: all
+        FlowdownTests: [test]
+    test:
+      targets:
+        - FlowdownTests
