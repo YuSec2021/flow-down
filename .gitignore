@@ -8,5 +8,8 @@ __pycache__/
 # standard-dev-workflow:end
 .ops/
 .agents/rules/model-routing.md
+FlowdownApp/build/
+FlowdownApp/Flowdown.xcodeproj/
+
 
 
