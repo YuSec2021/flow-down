@@ -61,18 +61,20 @@ struct NewDownloadSheet: View {
                 }
             }
 
-            HStack(spacing: 16) {
+            HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("单文件最大并发")
                         .font(.callout)
-                    Picker("", selection: $maxConnections) {
+                    Picker("单文件最大并发", selection: $maxConnections) {
                         ForEach([1, 2, 4, 8, 16], id: \.self) { n in
                             Text("\(n) 路").tag(n)
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 110)
+                    .pickerStyle(.menu)
+                    .fixedSize()
                 }
+                .frame(width: 110, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("预期 SHA-256（可选）")
