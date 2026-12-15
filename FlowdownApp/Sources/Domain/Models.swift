@@ -110,6 +110,10 @@ struct DownloadJob: Identifiable, Codable, Sendable {
     var lastError: String?
     var createdAt: Date
     var speedHistory: [Double] // 60 samples in MB/s
+    var groupID: UUID? = nil
+    var groupName: String? = nil
+    var repoID: String? = nil
+    var revisionCommit: String? = nil
 
     var progress: Double {
         guard let total = totalBytes, total > 0 else { return 0 }
@@ -136,6 +140,46 @@ struct DownloadJob: Identifiable, Codable, Sendable {
         let prefix = fileName.prefix(18)
         let suffix = fileName.suffix(21)
         return "\(prefix)…\(suffix)"
+    }
+}
+
+struct ShardGroupStatus: Sendable, Equatable {
+    let groupID: UUID
+    let groupName: String
+    let totalCount: Int
+    let completedCount: Int
+    let verifiedCount: Int
+    let failedCount: Int
+    let activeCount: Int
+
+    /// Only true when every shard in the group is `.completed` AND has `verifiedAt != nil`.
+    var isFullyVerifiedReady: Bool {
+        totalCount > 0 && completedCount == totalCount && verifiedCount == totalCount
+    }
+
+    var summaryText: String {
+        if isFullyVerifiedReady {
+            return "\(verifiedCount)/\(totalCount) 已校验 · 整组已校验可用"
+        }
+        return "\(verifiedCount)/\(totalCount) 已校验"
+    }
+
+    static func aggregate(for groupID: UUID, in jobs: [DownloadJob]) -> ShardGroupStatus? {
+        let members = jobs.filter { $0.groupID == groupID }
+        guard let first = members.first else { return nil }
+        let completed = members.filter { $0.state == .completed }.count
+        let verified = members.filter { $0.state == .completed && $0.verifiedAt != nil }.count
+        let failed = members.filter { $0.state == .failed }.count
+        let active = members.filter { $0.state.isActive }.count
+        return ShardGroupStatus(
+            groupID: groupID,
+            groupName: first.groupName ?? first.repoID ?? "分片组",
+            totalCount: members.count,
+            completedCount: completed,
+            verifiedCount: verified,
+            failedCount: failed,
+            activeCount: active
+        )
     }
 }
 

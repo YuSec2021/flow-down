@@ -4,6 +4,10 @@ import AppKit
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var resolvedPathText: String = "检查中…"
+    @State private var systemProxyText: String = "检测中…"
+    @State private var hfTokenInput: String = ""
+    @State private var tokenFeedback: String?
+    @State private var tokenFeedbackIsError: Bool = false
 
     var body: some View {
         @Bindable var state = appState
@@ -32,9 +36,55 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Hugging Face 凭据") {
+                LabeledContent("当前状态") {
+                    if appState.hasHuggingFaceToken {
+                        Label("已配置（保存在 macOS Keychain）", systemImage: "checkmark.shield.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("未配置（仅可访问公开仓库）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack {
+                    SecureField("输入 Hugging Face Access Token（hf_…）", text: $hfTokenInput)
+                        .textFieldStyle(.roundedBorder)
+                    Button("保存") {
+                        saveHFToken()
+                    }
+                    .disabled(hfTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button("清除", role: .destructive) {
+                        clearHFToken()
+                    }
+                    .disabled(!appState.hasHuggingFaceToken)
+                }
+
+                if let tokenFeedback {
+                    Text(tokenFeedback)
+                        .font(.caption)
+                        .foregroundStyle(tokenFeedbackIsError ? .red : .secondary)
+                }
+
+                Text("Token 仅存储在系统 Keychain 中，不写入数据库或日志，且仅向 huggingface.co 发送，绝不向第三方 CDN 泄漏。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("aria2c 引擎") {
                 LabeledContent("当前解析路径") {
                     Text(resolvedPathText)
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                }
+
+                LabeledContent("系统代理（自动透传）") {
+                    Text(systemProxyText)
                         .font(.caption.monospaced())
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -61,9 +111,10 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 390)
+        .frame(width: 520, height: 530)
         .task {
             await refreshResolvedPath()
+            systemProxyText = SystemProxyConfig.current().summaryText
         }
         .onChange(of: appState.customAria2Path) { _, _ in
             Task { await refreshResolvedPath() }
@@ -73,6 +124,30 @@ struct SettingsView: View {
     private func refreshResolvedPath() async {
         let path = await appState.queue.resolvedEnginePath()
         resolvedPathText = path ?? "未找到可执行文件"
+    }
+
+    private func saveHFToken() {
+        let trimmed = hfTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let err = appState.saveHuggingFaceToken(trimmed) {
+            tokenFeedback = err
+            tokenFeedbackIsError = true
+        } else {
+            hfTokenInput = ""
+            tokenFeedback = "已安全保存至 macOS Keychain"
+            tokenFeedbackIsError = false
+        }
+    }
+
+    private func clearHFToken() {
+        if let err = appState.clearHuggingFaceToken() {
+            tokenFeedback = err
+            tokenFeedbackIsError = true
+        } else {
+            hfTokenInput = ""
+            tokenFeedback = "已从 macOS Keychain 清除"
+            tokenFeedbackIsError = false
+        }
     }
 
     private func pickAria2Binary() {

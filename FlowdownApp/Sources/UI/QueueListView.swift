@@ -37,6 +37,7 @@ struct QueueListView: View {
                         ForEach(appState.filteredJobs) { job in
                             JobRowView(
                                 job: job,
+                                groupStatus: appState.shardGroupStatus(for: job),
                                 isSelected: appState.selectedJobID == job.id,
                                 onSelect: {
                                     appState.selectedJobID = job.id
@@ -85,6 +86,7 @@ struct QueueListView: View {
 
 private struct JobRowView: View {
     let job: DownloadJob
+    let groupStatus: ShardGroupStatus?
     let isSelected: Bool
     let onSelect: () -> Void
     let onPrimaryAction: () -> Void
@@ -107,6 +109,11 @@ private struct JobRowView: View {
                         } else {
                             Text("已收 \(ByteFormatting.formatBytes(job.completedBytes))")
                         }
+                        if let groupStatus {
+                            Text("·")
+                            Text(groupStatus.summaryText)
+                                .foregroundStyle(groupStatus.isFullyVerifiedReady ? Color.green : Color.purple)
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -122,10 +129,19 @@ private struct JobRowView: View {
                         .font(.callout)
                         .foregroundStyle(.green)
                 } else if job.state == .failed {
-                    Label("失败", systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                        .help(job.lastError ?? "下载失败")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("失败", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                        if let err = job.lastError, !err.isEmpty {
+                            Text(err)
+                                .font(.caption2)
+                                .foregroundStyle(.red.opacity(0.85))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .help(job.lastError ?? "下载失败")
                 } else {
                     HStack {
                         if job.totalBytes != nil {

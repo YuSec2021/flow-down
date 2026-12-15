@@ -30,6 +30,7 @@ final class AppState {
     var inspectorTab: Int = 0 // 0: 速度, 1: 分段, 2: 信息
     var engineStatusMessage: String = "正在初始化引擎…"
     var alertMessage: String?
+    var hasHuggingFaceToken: Bool = false
 
     // Persisted user preferences
     var defaultMaxConnections: Int {
@@ -66,6 +67,7 @@ final class AppState {
         let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first?.path ?? "~/Downloads"
         self.defaultDestinationPath = defaults.string(forKey: "flowdown.defaultDestinationPath") ?? downloadsDir
         self.appearance = AppAppearance(rawValue: defaults.string(forKey: "flowdown.appearance") ?? "") ?? .system
+        self.hasHuggingFaceToken = CredentialStore.hasHuggingFaceToken()
     }
 
     func start() {
@@ -151,8 +153,55 @@ final class AppState {
                 selectedJobID = created.id
                 showInspector = true
             } catch {
-                alertMessage = error.localizedDescription
+                alertMessage = RedactedLog.sanitize(error.localizedDescription)
             }
+        }
+    }
+
+    func addHuggingFaceBatch(
+        repository: HFResolvedRepository,
+        files: [HFRepoFile],
+        destination: String,
+        maxConnections: Int
+    ) {
+        Task {
+            let created = await queue.addHuggingFaceBatch(
+                repository: repository,
+                files: files,
+                destinationDirectory: destination,
+                maxConnections: maxConnections
+            )
+            if let first = created.first {
+                selectedFilter = .all
+                searchText = ""
+                selectedJobID = first.id
+                showInspector = true
+            }
+        }
+    }
+
+    func shardGroupStatus(for job: DownloadJob) -> ShardGroupStatus? {
+        guard let groupID = job.groupID else { return nil }
+        return ShardGroupStatus.aggregate(for: groupID, in: jobs)
+    }
+
+    func saveHuggingFaceToken(_ token: String) -> String? {
+        do {
+            try CredentialStore.saveHuggingFaceToken(token)
+            hasHuggingFaceToken = CredentialStore.hasHuggingFaceToken()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func clearHuggingFaceToken() -> String? {
+        do {
+            try CredentialStore.deleteHuggingFaceToken()
+            hasHuggingFaceToken = false
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 
