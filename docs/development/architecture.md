@@ -13,5 +13,5 @@
 
 - 单体 macOS 桌面应用，无独立后端服务契约；跨进程接口为 `aria2c` JSON-RPC 2.0 与 `HuggingFaceEngine` 逐行 JSON 事件。
 - UI 规范以 [Flowdown.html](../../Flowdown.html) 与 [Flowdown-Architecture.md](../../Flowdown-Architecture.md) 第 2 节为准；正式版 `aria2c` 分段视图诚实降级为「已完成 / 待下载」两态。
-- 当前为预实现初始化基线（`FlowdownApp/` 仅含骨架文件）；首个功能 Issue 实施时需在 `.development-workflow.json` 与 `.github/workflows/development.yml` 中接入 `macos-latest` 的 `xcodegen` + `xcodebuild` 构建与测试门禁。
-- Windows EXE / `winbuild`：**不适用**（本项目仅面向 macOS 26+）。
+- 已完成 P1–P3 核心桌面下载闭环、Hugging Face 仓库/分片组/Keychain 凭据适配、磁盘空间预检与恢复以及自包含 `aria2c` 打包；`.github/workflows/development.yml` 的 `quality` 门禁已接入 `macos-latest` 上的 `check.py` + `xcodegen generate` + `xcodebuild test`。
+- Windows EXE / `winbuild`：**不适用**（本项目仅面向 macOS 15.0+）。

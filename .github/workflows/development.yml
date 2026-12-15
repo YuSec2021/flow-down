@@ -24,7 +24,7 @@ jobs:
       - run: python3 scripts/development/promotion_policy.py
   quality:
     name: quality
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -33,6 +33,12 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      # Add the project's actual runtime/service setup before installation.
+      - name: Install XcodeGen
+        run: brew install xcodegen
       - run: python3 scripts/development/check.py --install
       - run: python3 scripts/development/check.py
+      - name: Generate Xcode project and run unit tests
+        run: |
+          cd FlowdownApp
+          xcodegen generate
+          xcodebuild -project Flowdown.xcodeproj -scheme Flowdown -configuration Debug -derivedDataPath build -destination 'platform=macOS' test

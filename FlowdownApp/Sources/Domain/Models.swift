@@ -8,6 +8,7 @@ enum JobState: String, Codable, Sendable {
     case retrying
     case verifying
     case completed
+    case diskFull
     case failed
     case cancelled
 
@@ -20,6 +21,7 @@ enum JobState: String, Codable, Sendable {
         case .retrying: return "等待重试"
         case .verifying: return "校验中"
         case .completed: return "已完成"
+        case .diskFull: return "磁盘空间不足"
         case .failed: return "失败"
         case .cancelled: return "已取消"
         }
