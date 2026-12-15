@@ -1,0 +1,40 @@
+name: Flowdown
+options:
+  bundleIdPrefix: com.flowdown
+  deploymentTarget:
+    macOS: "26.0"
+  xcodeVersion: "27.2"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    CODE_SIGN_IDENTITY: "-"
+    ENABLE_HARDENED_RUNTIME: NO
+targets:
+  Flowdown:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+    resources:
+      - path: Resources/Info.plist
+        buildPhase: none
+    settings:
+      base:
+        INFOPLIST_FILE: Resources/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.flowdown.app
+        PRODUCT_NAME: Flowdown
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    postBuildScripts:
+      - name: Bundle aria2c if available
+        script: |
+          HELPERS_DIR="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+          mkdir -p "${HELPERS_DIR}"
+          if [ -f "/opt/homebrew/bin/aria2c" ]; then
+            cp -f "/opt/homebrew/bin/aria2c" "${HELPERS_DIR}/aria2c"
+            chmod +x "${HELPERS_DIR}/aria2c"
+          elif [ -f "/usr/local/bin/aria2c" ]; then
+            cp -f "/usr/local/bin/aria2c" "${HELPERS_DIR}/aria2c"
+            chmod +x "${HELPERS_DIR}/aria2c"
+          fi

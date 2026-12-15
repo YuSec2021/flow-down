@@ -1,0 +1,12 @@
+#!/bin/sh
+# Read Git's resolved destination refs; covers aliases, refspecs, deletes and force.
+while read -r local_ref local_sha remote_ref remote_sha
+do
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/dev)
+      printf 'ERROR: Direct updates to %s are prohibited; use a pull request.\n' "$remote_ref" >&2
+      exit 1
+      ;;
+  esac
+done
+exit 0
