@@ -2,6 +2,7 @@ import SwiftUI
 
 struct QueueListView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,7 +21,7 @@ struct QueueListView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 18)
             .padding(.vertical, 9)
-            .background(.bar)
+            .background(reduceTransparency ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor)) : AnyShapeStyle(.bar))
 
             Divider()
 
@@ -128,6 +129,20 @@ private struct JobRowView: View {
                     Label("已完成", systemImage: "checkmark.circle.fill")
                         .font(.callout)
                         .foregroundStyle(.green)
+                } else if job.state == .diskFull {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("磁盘空间不足", systemImage: "externaldrive.badge.exclamationmark")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                        if let err = job.lastError, !err.isEmpty {
+                            Text(err)
+                                .font(.caption2)
+                                .foregroundStyle(.orange.opacity(0.9))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .help(job.lastError ?? "磁盘空间不足，请清理空间后继续")
                 } else if job.state == .failed {
                     VStack(alignment: .leading, spacing: 2) {
                         Label("失败", systemImage: "exclamationmark.triangle.fill")

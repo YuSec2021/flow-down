@@ -146,6 +146,18 @@ actor QueueActor {
         await store.save(job)
         await publishSnapshot(force: true)
 
+        if let diskCheck = DiskSpaceGuard.check(directory: destURL, totalBytes: totalBytes, completedBytes: 0),
+           !diskCheck.isSufficient {
+            if let idx = jobs.firstIndex(where: { $0.id == jobID }) {
+                jobs[idx].state = .diskFull
+                jobs[idx].lastError = diskCheck.userMessage
+                job = jobs[idx]
+                await store.save(job)
+            }
+            await publishSnapshot(force: true)
+            return job
+        }
+
         do {
             try await engine.startEngineIfNeeded()
             if globalSpeedLimitMBps > 0 {
@@ -218,7 +230,7 @@ actor QueueActor {
         let job = jobs[idx]
         if job.state == .downloading || job.state == .queued {
             await pauseJob(at: idx)
-        } else if job.state == .paused || job.state == .failed || job.state == .cancelled {
+        } else if job.state == .paused || job.state == .failed || job.state == .diskFull || job.state == .cancelled {
             await resumeJob(at: idx)
         }
     }
@@ -231,10 +243,27 @@ actor QueueActor {
                     await pauseJob(at: idx)
                 }
             } else {
-                if jobs[idx].state == .paused || jobs[idx].state == .failed {
+                if jobs[idx].state == .paused || jobs[idx].state == .failed || jobs[idx].state == .diskFull {
                     await resumeJob(at: idx)
                 }
             }
+        }
+    }
+
+    /// Invoked after macOS wakes from sleep to verify aria2c health and resume interrupted transfers.
+    func handleSystemWake() async {
+        let activeIndices = jobs.indices.filter { jobs[$0].state == .downloading || jobs[$0].state == .queued }
+        guard !activeIndices.isEmpty else { return }
+
+        if await engine.isRunning() {
+            await pollActiveTasks()
+            return
+        }
+
+        RedactedLog.info("System woke from sleep; recovering \(activeIndices.count) interrupted transfer(s)")
+        for idx in activeIndices {
+            jobs[idx].engineTaskID = nil
+            await resumeJob(at: idx)
         }
     }
 
@@ -286,8 +315,21 @@ actor QueueActor {
         let job = jobs[idx]
         jobs[idx].lastError = nil
 
+        let destURL = URL(fileURLWithPath: job.destinationDirectory, isDirectory: true)
+        if let diskCheck = DiskSpaceGuard.check(
+            directory: destURL,
+            totalBytes: job.totalBytes,
+            completedBytes: job.completedBytes
+        ), !diskCheck.isSufficient {
+            jobs[idx].state = .diskFull
+            jobs[idx].lastError = diskCheck.userMessage
+            await store.save(jobs[idx])
+            await publishSnapshot(force: true)
+            return
+        }
+
         // Try aria2.unpause first only when paused and GID is still live in current aria2 session.
-        // For failed/cancelled jobs (e.g. expired presigned URL), re-resolve from the stable URL instead.
+        // For failed/diskFull/cancelled jobs (e.g. expired presigned URL), re-resolve from the stable URL instead.
         if job.state == .paused, let gid = job.engineTaskID {
             do {
                 try await engine.resume(engineTaskID: gid)
@@ -301,7 +343,6 @@ actor QueueActor {
         }
 
         guard let stableURL = URL(string: job.urlString) else { return }
-        let destURL = URL(fileURLWithPath: job.destinationDirectory, isDirectory: true)
         do {
             try await engine.startEngineIfNeeded()
             if globalSpeedLimitMBps > 0 {
@@ -400,6 +441,13 @@ actor QueueActor {
                 await store.save(jobs[idx])
                 await publishSnapshot(force: true)
                 await verifyAndDeliver(jobID: event.jobID, attemptID: event.attemptID)
+            } else if newState == .diskFull {
+                jobs[idx].state = .diskFull
+                jobs[idx].speedBytesPerSec = 0
+                jobs[idx].connections = 0
+                jobs[idx].lastError = event.error ?? "磁盘空间不足，已保留断点文件，清理空间后可点击继续。"
+                await store.save(jobs[idx])
+                await publishSnapshot(force: true)
             } else if newState == .failed {
                 jobs[idx].state = .failed
                 jobs[idx].speedBytesPerSec = 0
@@ -464,8 +512,13 @@ actor QueueActor {
             }
         } catch {
             if let currentIdx = jobs.firstIndex(where: { $0.id == jobID }) {
-                jobs[currentIdx].state = .failed
-                jobs[currentIdx].lastError = error.localizedDescription
+                if DiskSpaceGuard.isDiskFullSystemError(error) {
+                    jobs[currentIdx].state = .diskFull
+                    jobs[currentIdx].lastError = "目标磁盘空间不足，已保留临时文件，清理空间后可点击继续。"
+                } else {
+                    jobs[currentIdx].state = .failed
+                    jobs[currentIdx].lastError = RedactedLog.sanitize(error.localizedDescription)
+                }
                 await store.save(jobs[currentIdx])
             }
         }

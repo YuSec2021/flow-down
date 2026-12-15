@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppState.self) private var appState
-    @FocusState private var searchFocused: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         @Bindable var state = appState
@@ -49,7 +49,7 @@ struct ContentView: View {
                     .help("显示或隐藏详情面板 (⌘I)")
                 }
             }
-            .searchable(text: $state.searchText, placement: .toolbar, prompt: "搜索下载")
+            .searchable(text: $state.searchText, isPresented: $state.isSearchPresented, placement: .toolbar, prompt: "搜索下载")
         }
         .sheet(isPresented: $state.showNewDownloadSheet) {
             NewDownloadSheet()
@@ -67,7 +67,9 @@ struct ContentView: View {
             Text(appState.alertMessage ?? "")
         }
         .onKeyPress(.space) {
-            if let id = appState.selectedJobID, !appState.showNewDownloadSheet {
+            if let id = appState.selectedJobID,
+               !appState.showNewDownloadSheet,
+               !appState.isSearchPresented {
                 appState.togglePause(id)
                 return .handled
             }
@@ -99,6 +101,6 @@ struct ContentView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 32)
-        .background(.bar)
+        .background(reduceTransparency ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor)) : AnyShapeStyle(.bar))
     }
 }

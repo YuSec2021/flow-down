@@ -310,4 +310,32 @@ final class FlowdownTests: XCTestCase {
         XCTAssertNil(parsedDisabled.httpsProxy)
         XCTAssertEqual(parsedDisabled.summaryText, "未启用（直连）")
     }
+
+    func testDiskSpaceGuardSufficientAndInsufficientBoundaries() {
+        let margin: Int64 = 100 * 1024 * 1024 // 100 MiB
+        let required: Int64 = 500 * 1024 * 1024 // 500 MiB
+
+        // Exactly required + margin -> sufficient
+        let exact = DiskSpaceGuard.evaluate(requiredBytes: required, availableBytes: required + margin, safetyMarginBytes: margin)
+        XCTAssertTrue(exact.isSufficient)
+        XCTAssertEqual(exact.deficitBytes, 0)
+
+        // 1 byte below required + margin -> insufficient
+        let short = DiskSpaceGuard.evaluate(requiredBytes: required, availableBytes: required + margin - 1, safetyMarginBytes: margin)
+        XCTAssertFalse(short.isSufficient)
+        XCTAssertEqual(short.deficitBytes, 1)
+        XCTAssertTrue(short.userMessage.contains("可用空间不足"))
+    }
+
+    func testDiskSpaceGuardRecognizesAria2ErrorCode9AndENOSPC() {
+        XCTAssertTrue(DiskSpaceGuard.isDiskFullError(aria2ErrorCode: 9, errorMessage: nil))
+        XCTAssertTrue(DiskSpaceGuard.isDiskFullError(aria2ErrorCode: 1, errorMessage: "Not enough disk space available"))
+        XCTAssertTrue(DiskSpaceGuard.isDiskFullError(aria2ErrorCode: nil, errorMessage: "write failed: No space left on device (ENOSPC)"))
+        XCTAssertFalse(DiskSpaceGuard.isDiskFullError(aria2ErrorCode: 22, errorMessage: "HTTP 403 Forbidden"))
+
+        let posixENOSPC = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+        XCTAssertTrue(DiskSpaceGuard.isDiskFullSystemError(posixENOSPC))
+        let cocoaOutOfSpace = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)
+        XCTAssertTrue(DiskSpaceGuard.isDiskFullSystemError(cocoaOutOfSpace))
+    }
 }

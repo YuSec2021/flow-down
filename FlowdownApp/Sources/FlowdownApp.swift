@@ -1,8 +1,31 @@
 import SwiftUI
 import AppKit
 
+@MainActor
 final class FlowdownAppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (() async -> Void)?
+    var onSystemWake: (@MainActor () -> Void)?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleWakeNotification(_:)),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(
+            self,
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleWakeNotification(_ notification: Notification) {
+        onSystemWake?()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let onTerminate else { return .terminateNow }
@@ -31,6 +54,9 @@ struct FlowdownApp: App {
                     appDelegate.onTerminate = { [appState] in
                         await appState.shutdown()
                     }
+                    appDelegate.onSystemWake = { [appState] in
+                        appState.handleSystemWake()
+                    }
                     appState.start()
                 }
         }
@@ -41,6 +67,12 @@ struct FlowdownApp: App {
                     appState.showNewDownloadSheet = true
                 }
                 .keyboardShortcut("n", modifiers: .command)
+            }
+            CommandGroup(after: .textEditing) {
+                Button("搜索下载") {
+                    appState.isSearchPresented = true
+                }
+                .keyboardShortcut("f", modifiers: .command)
             }
             CommandMenu("任务") {
                 Button(appState.activeDownloadCount > 0 ? "全部暂停" : "全部继续") {
