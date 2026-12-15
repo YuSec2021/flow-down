@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "install": [],
+  "checks": [
+    "python3 scripts/development/validate_repo.py"
+  ]
+}

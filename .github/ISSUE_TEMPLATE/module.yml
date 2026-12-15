@@ -1,0 +1,30 @@
+name: 新增模块
+description: 先定义范围与验收，再从 dev 创建含 Issue 编号的 feature 分支。
+title: "[Module] "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标与用户价值
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 范围（包含与不包含）
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 可验证验收标准
+      description: 写明输入、动作和可观察结果。
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: 风险与依赖
+      description: 迁移、兼容性、权限及发布风险；没有写“无”。
+    validations:
+      required: true
