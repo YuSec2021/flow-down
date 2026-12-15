@@ -130,6 +130,31 @@ struct TransferInspectorView: View {
                 Text("来源").foregroundStyle(.secondary)
                 Text(job.urlString).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             }
+            if let repoID = job.repoID {
+                GridRow {
+                    Text("HF 仓库").foregroundStyle(.secondary)
+                    Text(repoID).font(.callout.monospaced()).textSelection(.enabled)
+                }
+            }
+            if let commit = job.revisionCommit {
+                GridRow {
+                    Text("固定提交").foregroundStyle(.secondary)
+                    Text(commit).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+            }
+            if let groupStatus = appState.shardGroupStatus(for: job) {
+                GridRow {
+                    Text("分片组").foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        if groupStatus.isFullyVerifiedReady {
+                            Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                        }
+                        Text("\(groupStatus.groupName)（\(groupStatus.summaryText)）")
+                            .foregroundStyle(groupStatus.isFullyVerifiedReady ? Color.green : Color.primary)
+                            .monospacedDigit()
+                    }
+                }
+            }
             GridRow {
                 Text("状态").foregroundStyle(.secondary)
                 Text("\(job.state.displayLabel) · \(ByteFormatting.formatBytes(job.completedBytes)) / \(job.totalBytes.map(ByteFormatting.formatBytes) ?? "未知")")

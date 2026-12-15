@@ -1,5 +1,57 @@
 import Foundation
 import Security
+import CFNetwork
+
+struct SystemProxyConfig: Sendable, Equatable {
+    let httpProxy: String?
+    let httpsProxy: String?
+
+    var summaryText: String {
+        if let https = httpsProxy, let http = httpProxy {
+            return https == http ? https : "HTTP \(http) / HTTPS \(https)"
+        }
+        if let https = httpsProxy { return "HTTPS \(https)" }
+        if let http = httpProxy { return "HTTP \(http)" }
+        return "未启用（直连）"
+    }
+
+    static func parse(settings: [AnyHashable: Any]) -> SystemProxyConfig {
+        let httpEnabled = (settings[kCFNetworkProxiesHTTPEnable as String] as? NSNumber)?.intValue == 1
+        let httpsEnabled = (settings[kCFNetworkProxiesHTTPSEnable as String] as? NSNumber)?.intValue == 1
+
+        let httpHost = (settings[kCFNetworkProxiesHTTPProxy as String] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let httpPort = (settings[kCFNetworkProxiesHTTPPort as String] as? NSNumber)?.intValue
+
+        let httpsHost = (settings[kCFNetworkProxiesHTTPSProxy as String] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let httpsPort = (settings[kCFNetworkProxiesHTTPSPort as String] as? NSNumber)?.intValue
+
+        let httpURL: String? = (httpEnabled && httpHost?.isEmpty == false)
+            ? formatProxyURL(host: httpHost!, port: httpPort)
+            : nil
+        let httpsURL: String? = (httpsEnabled && httpsHost?.isEmpty == false)
+            ? formatProxyURL(host: httpsHost!, port: httpsPort)
+            : nil
+
+        return SystemProxyConfig(httpProxy: httpURL, httpsProxy: httpsURL)
+    }
+
+    static func current() -> SystemProxyConfig {
+        guard let dict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [AnyHashable: Any] else {
+            return SystemProxyConfig(httpProxy: nil, httpsProxy: nil)
+        }
+        return parse(settings: dict)
+    }
+
+    static func formatProxyURL(host: String, port: Int?) -> String {
+        let cleanHost = host.contains("://") ? host : "http://\(host)"
+        if let port, port > 0 {
+            return "\(cleanHost):\(port)"
+        }
+        return cleanHost
+    }
+}
 
 enum Aria2Error: LocalizedError {
     case binaryNotFound
@@ -36,11 +88,15 @@ actor Aria2Engine: TransferEngine {
     private var customBinaryPath: String?
     private let session: URLSession
 
+    static let defaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X) Flowdown/1.0"
+
     init(customBinaryPath: String? = nil) {
         self.customBinaryPath = customBinaryPath
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
+        // Loopback JSON-RPC must never route through an external system proxy
+        config.connectionProxyDictionary = [:]
         self.session = URLSession(configuration: config)
     }
 
@@ -94,9 +150,10 @@ actor Aria2Engine: TransferEngine {
         let secret = Self.generateSecret()
         let confURL = try Self.writeConfigFile(port: port, secret: secret)
 
+        let proxy = SystemProxyConfig.current()
         let proc = Process()
         proc.executableURL = binaryURL
-        proc.arguments = [
+        var args = [
             "--conf-path=\(confURL.path)",
             "--enable-rpc=true",
             "--rpc-listen-all=false",
@@ -109,9 +166,17 @@ actor Aria2Engine: TransferEngine {
             "--min-split-size=16M",
             "--retry-wait=3",
             "--max-tries=5",
+            "--user-agent=\(Self.defaultUserAgent)",
             "--console-log-level=warn",
             "--summary-interval=0"
         ]
+        if let httpProxy = proxy.httpProxy {
+            args.append("--http-proxy=\(httpProxy)")
+        }
+        if let httpsProxy = proxy.httpsProxy {
+            args.append("--https-proxy=\(httpsProxy)")
+        }
+        proc.arguments = args
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
 
@@ -171,13 +236,23 @@ actor Aria2Engine: TransferEngine {
     ) async throws -> String {
         try await startEngineIfNeeded()
         let clamped = max(1, min(16, maxConnections))
-        let options: [String: Any] = [
+        let proxy = SystemProxyConfig.current()
+        var options: [String: Any] = [
             "dir": stagingDirectory.path,
             "out": FileVerifier.sanitizeFilename(fileName),
             "split": "\(clamped)",
             "max-connection-per-server": "\(clamped)",
-            "continue": "true"
+            "continue": "true",
+            "user-agent": Self.defaultUserAgent,
+            "http-proxy": proxy.httpProxy ?? "",
+            "https-proxy": proxy.httpsProxy ?? ""
         ]
+        if let httpProxy = proxy.httpProxy {
+            options["http-proxy"] = httpProxy
+        }
+        if let httpsProxy = proxy.httpsProxy {
+            options["https-proxy"] = httpsProxy
+        }
         let result = try await callRPC(method: "aria2.addUri", params: [[url.absoluteString], options])
         guard let gid = result as? String else {
             throw Aria2Error.invalidResponse

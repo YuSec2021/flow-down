@@ -4,6 +4,7 @@ import Foundation
 actor QueueActor {
     private let store: JobStore
     private let engine: Aria2Engine
+    private let hfClient: HuggingFaceHubClient
     private var jobs: [DownloadJob] = []
     private var pollTask: Task<Void, Never>?
     private var lastSnapshotPush: ContinuousClock.Instant = .now
@@ -11,9 +12,14 @@ actor QueueActor {
     private var globalSpeedLimitMBps: Int = 0
     private var engineStatusMessage: String?
 
-    init(store: JobStore = JobStore(), engine: Aria2Engine = Aria2Engine()) {
+    init(
+        store: JobStore = JobStore(),
+        engine: Aria2Engine = Aria2Engine(),
+        hfClient: HuggingFaceHubClient = HuggingFaceHubClient()
+    ) {
         self.store = store
         self.engine = engine
+        self.hfClient = hfClient
     }
 
     func setSnapshotHandler(_ handler: @escaping @Sendable ([DownloadJob], String?) async -> Void) {
@@ -76,7 +82,13 @@ actor QueueActor {
         urlString: String,
         destinationDirectory: String,
         maxConnections: Int,
-        expectedSHA256: String?
+        expectedSHA256: String?,
+        groupID: UUID? = nil,
+        groupName: String? = nil,
+        repoID: String? = nil,
+        revisionCommit: String? = nil,
+        totalBytes: Int64? = nil,
+        suggestedFileName: String? = nil
     ) async throws -> DownloadJob {
         guard let rawURL = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = rawURL.scheme?.lowercased(),
@@ -85,7 +97,8 @@ actor QueueActor {
         }
 
         let resolved = HuggingFaceResolver.resolve(rawURL)
-        let safeName = FileVerifier.sanitizeFilename(resolved.suggestedFileName)
+        let rawName = suggestedFileName ?? resolved.suggestedFileName
+        let safeName = FileVerifier.sanitizeFilename(rawName)
         let expandedDir = (destinationDirectory as NSString).expandingTildeInPath
         let destURL = URL(fileURLWithPath: expandedDir, isDirectory: true)
         let stagingDir = try FileVerifier.stagingDirectory(for: destURL)
@@ -93,10 +106,16 @@ actor QueueActor {
         let jobID = UUID()
         let attemptID = UUID()
         let cleanSHA = expectedSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let effectiveRepoID = repoID ?? resolved.repoID
+        let effectiveCommit: String? = {
+            if let revisionCommit, !revisionCommit.isEmpty { return revisionCommit }
+            if let rev = resolved.revision, rev.count == 40, rev.allSatisfy({ $0.isHexDigit }) { return rev }
+            return nil
+        }()
 
         var job = DownloadJob(
             id: jobID,
-            engine: .aria2,
+            engine: effectiveRepoID != nil ? .huggingFace : .aria2,
             state: .queued,
             urlString: resolved.downloadURL.absoluteString,
             sourceHost: resolved.downloadURL.host ?? "unknown",
@@ -107,7 +126,7 @@ actor QueueActor {
             engineTaskID: nil,
             attemptID: attemptID,
             completedBytes: 0,
-            totalBytes: nil,
+            totalBytes: totalBytes,
             speedBytesPerSec: 0,
             connections: 0,
             maxConnections: max(1, min(16, maxConnections)),
@@ -116,7 +135,11 @@ actor QueueActor {
             verifiedAt: nil,
             lastError: nil,
             createdAt: Date(),
-            speedHistory: Array(repeating: 0, count: 60)
+            speedHistory: Array(repeating: 0, count: 60),
+            groupID: groupID,
+            groupName: groupName,
+            repoID: effectiveRepoID,
+            revisionCommit: effectiveCommit
         )
 
         jobs.insert(job, at: 0)
@@ -128,10 +151,11 @@ actor QueueActor {
             if globalSpeedLimitMBps > 0 {
                 try? await engine.setGlobalSpeedLimit(bytesPerSec: Int64(globalSpeedLimitMBps) * 1_000_000)
             }
+            let effectiveURL = try await resolveDownloadURLIfNeeded(resolved.downloadURL)
             let gid = try await engine.addTask(
                 jobID: jobID,
                 attemptID: attemptID,
-                url: resolved.downloadURL,
+                url: effectiveURL,
                 stagingDirectory: stagingDir,
                 fileName: safeName,
                 maxConnections: job.maxConnections
@@ -144,17 +168,49 @@ actor QueueActor {
             }
             engineStatusMessage = "aria2c 运行中"
         } catch {
+            let safeError = RedactedLog.sanitize(error.localizedDescription)
             if let idx = jobs.firstIndex(where: { $0.id == jobID }) {
                 jobs[idx].state = .failed
-                jobs[idx].lastError = error.localizedDescription
+                jobs[idx].lastError = safeError
                 job = jobs[idx]
                 await store.save(job)
             }
-            engineStatusMessage = error.localizedDescription
+            engineStatusMessage = safeError
         }
 
         await publishSnapshot(force: true)
         return job
+    }
+
+    func addHuggingFaceBatch(
+        repository: HFResolvedRepository,
+        files: [HFRepoFile],
+        destinationDirectory: String,
+        maxConnections: Int
+    ) async -> [DownloadJob] {
+        guard !files.isEmpty else { return [] }
+        let groupID = UUID()
+        let shortCommit = String(repository.commitSHA.prefix(8))
+        let groupName = "\(repository.repoID) @ \(shortCommit)"
+
+        var created: [DownloadJob] = []
+        for file in files {
+            if let job = try? await addDownload(
+                urlString: file.downloadURL.absoluteString,
+                destinationDirectory: destinationDirectory,
+                maxConnections: maxConnections,
+                expectedSHA256: file.expectedSHA256,
+                groupID: groupID,
+                groupName: groupName,
+                repoID: repository.repoID,
+                revisionCommit: repository.commitSHA,
+                totalBytes: file.sizeBytes > 0 ? file.sizeBytes : nil,
+                suggestedFileName: file.fileName
+            ) {
+                created.append(job)
+            }
+        }
+        return created
     }
 
     func togglePause(jobID: UUID) async {
@@ -217,13 +273,22 @@ actor QueueActor {
         await publishSnapshot(force: true)
     }
 
+    private func resolveDownloadURLIfNeeded(_ stableURL: URL) async throws -> URL {
+        guard HuggingFaceHubClient.isHuggingFaceHost(stableURL),
+              let token = CredentialStore.loadHuggingFaceToken() else {
+            return stableURL
+        }
+        return try await hfClient.resolveAuthorizedDownloadURL(for: stableURL, token: token)
+    }
+
     private func resumeJob(at idx: Int) async {
         guard idx < jobs.count else { return }
         let job = jobs[idx]
         jobs[idx].lastError = nil
 
-        // Try aria2.unpause first if GID is still live in current aria2 session
-        if let gid = job.engineTaskID {
+        // Try aria2.unpause first only when paused and GID is still live in current aria2 session.
+        // For failed/cancelled jobs (e.g. expired presigned URL), re-resolve from the stable URL instead.
+        if job.state == .paused, let gid = job.engineTaskID {
             do {
                 try await engine.resume(engineTaskID: gid)
                 jobs[idx].state = .downloading
@@ -231,19 +296,24 @@ actor QueueActor {
                 await publishSnapshot(force: true)
                 return
             } catch {
-                // GID expired (e.g., after app restart): re-submit with continue=true
+                // GID expired (e.g., after app restart): fall through and re-submit with continue=true
             }
         }
 
-        guard let url = URL(string: job.urlString) else { return }
+        guard let stableURL = URL(string: job.urlString) else { return }
         let destURL = URL(fileURLWithPath: job.destinationDirectory, isDirectory: true)
         do {
+            try await engine.startEngineIfNeeded()
+            if globalSpeedLimitMBps > 0 {
+                try? await engine.setGlobalSpeedLimit(bytesPerSec: Int64(globalSpeedLimitMBps) * 1_000_000)
+            }
             let stagingDir = try FileVerifier.stagingDirectory(for: destURL)
+            let effectiveURL = try await resolveDownloadURLIfNeeded(stableURL)
             let newAttempt = UUID()
             let gid = try await engine.addTask(
                 jobID: job.id,
                 attemptID: newAttempt,
-                url: url,
+                url: effectiveURL,
                 stagingDirectory: stagingDir,
                 fileName: job.fileName,
                 maxConnections: job.maxConnections
@@ -255,8 +325,9 @@ actor QueueActor {
             await store.save(jobs[idx])
             engineStatusMessage = "aria2c 运行中"
         } catch {
+            let safeError = RedactedLog.sanitize(error.localizedDescription)
             jobs[idx].state = .failed
-            jobs[idx].lastError = error.localizedDescription
+            jobs[idx].lastError = safeError
             await store.save(jobs[idx])
         }
         await publishSnapshot(force: true)
