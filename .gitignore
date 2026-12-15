@@ -7,4 +7,6 @@ __pycache__/
 *.py[cod]
 # standard-dev-workflow:end
 .ops/
+.agents/rules/model-routing.md
+
 
