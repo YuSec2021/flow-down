@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TransferInspectorView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         @Bindable var state = appState
@@ -40,7 +41,7 @@ struct TransferInspectorView: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
-        .background(.bar)
+        .background(reduceTransparency ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor)) : AnyShapeStyle(.bar))
     }
 
     private var sectionTitle: String {

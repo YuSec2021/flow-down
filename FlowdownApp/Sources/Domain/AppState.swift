@@ -25,6 +25,7 @@ final class AppState {
     var selectedFilter: SidebarFilter = .all
     var selectedJobID: UUID?
     var searchText: String = ""
+    var isSearchPresented: Bool = false
     var showInspector: Bool = true
     var showNewDownloadSheet: Bool = false
     var inspectorTab: Int = 0 // 0: 速度, 1: 分段, 2: 信息
@@ -96,13 +97,19 @@ final class AppState {
         await queue.shutdown()
     }
 
+    func handleSystemWake() {
+        Task {
+            await queue.handleSystemWake()
+        }
+    }
+
     var filteredJobs: [DownloadJob] {
         jobs.filter { job in
             let matchesFilter: Bool
             switch selectedFilter {
             case .all: matchesFilter = true
             case .downloading: matchesFilter = job.state.isActive
-            case .paused: matchesFilter = job.state == .paused || job.state == .failed || job.state == .cancelled
+            case .paused: matchesFilter = job.state == .paused || job.state == .failed || job.state == .diskFull || job.state == .cancelled
             case .completed: matchesFilter = job.state == .completed
             case .category(let cat): matchesFilter = job.category == cat
             }
@@ -132,7 +139,7 @@ final class AppState {
             switch filter {
             case .all: return true
             case .downloading: return job.state.isActive
-            case .paused: return job.state == .paused || job.state == .failed || job.state == .cancelled
+            case .paused: return job.state == .paused || job.state == .failed || job.state == .diskFull || job.state == .cancelled
             case .completed: return job.state == .completed
             case .category(let cat): return job.category == cat
             }

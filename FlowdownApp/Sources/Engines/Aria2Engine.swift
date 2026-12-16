@@ -307,6 +307,7 @@ actor Aria2Engine: TransferEngine {
         let speed = Double(dict["downloadSpeed"] as? String ?? "") ?? 0
         let connections = Int(dict["connections"] as? String ?? "") ?? 0
         let bitfield = dict["bitfield"] as? String
+        let errorCode = Int(dict["errorCode"] as? String ?? "")
         let errorMsg = dict["errorMessage"] as? String
 
         var stagingPath: String?
@@ -316,6 +317,7 @@ actor Aria2Engine: TransferEngine {
             stagingPath = firstPath
         }
 
+        let isDiskFull = statusStr == "error" && DiskSpaceGuard.isDiskFullError(aria2ErrorCode: errorCode, errorMessage: errorMsg)
         let mappedState: JobState
         switch statusStr {
         case "active":
@@ -327,12 +329,22 @@ actor Aria2Engine: TransferEngine {
         case "complete":
             mappedState = .verifying
         case "error":
-            mappedState = .failed
+            mappedState = isDiskFull ? .diskFull : .failed
         case "removed":
             mappedState = .cancelled
         default:
             mappedState = .downloading
         }
+
+        let resolvedError: String? = {
+            if mappedState == .diskFull {
+                return "目标磁盘空间不足（aria2 错误码 9），已保留断点文件，清理空间后可点击继续。"
+            }
+            if mappedState == .failed {
+                return (errorMsg?.isEmpty == false) ? errorMsg : "下载失败"
+            }
+            return nil
+        }()
 
         return TransferEvent(
             jobID: jobID,
@@ -346,7 +358,7 @@ actor Aria2Engine: TransferEngine {
             bitfieldHex: bitfield,
             engineTaskID: engineTaskID,
             stagingPath: stagingPath,
-            error: (mappedState == .failed) ? (errorMsg?.isEmpty == false ? errorMsg : "下载失败") : nil
+            error: resolvedError
         )
     }
 
