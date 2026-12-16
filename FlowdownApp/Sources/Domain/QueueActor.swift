@@ -47,6 +47,25 @@ actor QueueActor {
 
         await publishSnapshot(force: true)
         startPollingLoop()
+
+        // Warm up aria2c in the background so the first click to resume/start has zero cold-start lag
+        Task { [weak self] in
+            await self?.warmUpEngine()
+        }
+    }
+
+    private func warmUpEngine() async {
+        guard await engine.resolvedBinaryURL() != nil else { return }
+        do {
+            try await engine.startEngineIfNeeded()
+            if globalSpeedLimitMBps > 0 {
+                try? await engine.setGlobalSpeedLimit(bytesPerSec: Int64(globalSpeedLimitMBps) * 1_000_000)
+            }
+            engineStatusMessage = "aria2c 运行中"
+            await publishSnapshot(force: true)
+        } catch {
+            RedactedLog.error("Background aria2c warm-up failed: \(error.localizedDescription)")
+        }
     }
 
     func shutdown() async {
@@ -228,7 +247,7 @@ actor QueueActor {
     func togglePause(jobID: UUID) async {
         guard let idx = jobs.firstIndex(where: { $0.id == jobID }) else { return }
         let job = jobs[idx]
-        if job.state == .downloading || job.state == .queued {
+        if job.state == .downloading || job.state == .queued || job.state == .probing {
             await pauseJob(at: idx)
         } else if job.state == .paused || job.state == .failed || job.state == .diskFull || job.state == .cancelled {
             await resumeJob(at: idx)
@@ -236,10 +255,10 @@ actor QueueActor {
     }
 
     func toggleAll() async {
-        let hasActive = jobs.contains(where: { $0.state == .downloading || $0.state == .queued })
+        let hasActive = jobs.contains(where: { $0.state == .downloading || $0.state == .queued || $0.state == .probing })
         for idx in jobs.indices {
             if hasActive {
-                if jobs[idx].state == .downloading || jobs[idx].state == .queued {
+                if jobs[idx].state == .downloading || jobs[idx].state == .queued || jobs[idx].state == .probing {
                     await pauseJob(at: idx)
                 }
             } else {
@@ -292,14 +311,22 @@ actor QueueActor {
 
     private func pauseJob(at idx: Int) async {
         guard idx < jobs.count else { return }
-        if let gid = jobs[idx].engineTaskID {
-            try? await engine.pause(engineTaskID: gid)
-        }
+        let jobID = jobs[idx].id
+        let gid = jobs[idx].engineTaskID
+        // Rotate attemptID so any in-flight optimistic resume/probe knows the user paused
+        jobs[idx].attemptID = UUID()
         jobs[idx].state = .paused
         jobs[idx].speedBytesPerSec = 0
         jobs[idx].connections = 0
         await store.save(jobs[idx])
         await publishSnapshot(force: true)
+
+        if let gid {
+            try? await engine.pause(engineTaskID: gid)
+        }
+        if let currentIdx = jobs.firstIndex(where: { $0.id == jobID }), jobs[currentIdx].state == .paused {
+            await store.save(jobs[currentIdx])
+        }
     }
 
     private func resolveDownloadURLIfNeeded(_ stableURL: URL) async throws -> URL {
@@ -313,7 +340,9 @@ actor QueueActor {
     private func resumeJob(at idx: Int) async {
         guard idx < jobs.count else { return }
         let job = jobs[idx]
-        jobs[idx].lastError = nil
+        let jobID = job.id
+        let wasPaused = (job.state == .paused)
+        let existingGID = job.engineTaskID
 
         let destURL = URL(fileURLWithPath: job.destinationDirectory, isDirectory: true)
         if let diskCheck = DiskSpaceGuard.check(
@@ -328,13 +357,26 @@ actor QueueActor {
             return
         }
 
-        // Try aria2.unpause first only when paused and GID is still live in current aria2 session.
+        // Optimistic UI update: switch immediately to .probing so the button flips to pause without waiting on RPC/network
+        let newAttempt = UUID()
+        jobs[idx].attemptID = newAttempt
+        jobs[idx].lastError = nil
+        jobs[idx].state = .probing
+        jobs[idx].speedBytesPerSec = 0
+        await publishSnapshot(force: true)
+
+        // Try aria2.unpause first only when previously paused and GID is still live in current aria2 session.
         // For failed/diskFull/cancelled jobs (e.g. expired presigned URL), re-resolve from the stable URL instead.
-        if job.state == .paused, let gid = job.engineTaskID {
+        if wasPaused, let gid = existingGID {
             do {
                 try await engine.resume(engineTaskID: gid)
-                jobs[idx].state = .downloading
-                await store.save(jobs[idx])
+                guard let currentIdx = jobs.firstIndex(where: { $0.id == jobID }),
+                      jobs[currentIdx].attemptID == newAttempt else {
+                    try? await engine.pause(engineTaskID: gid)
+                    return
+                }
+                jobs[currentIdx].state = .downloading
+                await store.save(jobs[currentIdx])
                 await publishSnapshot(force: true)
                 return
             } catch {
@@ -342,7 +384,17 @@ actor QueueActor {
             }
         }
 
-        guard let stableURL = URL(string: job.urlString) else { return }
+        guard let stableURL = URL(string: job.urlString) else {
+            if let currentIdx = jobs.firstIndex(where: { $0.id == jobID }),
+               jobs[currentIdx].attemptID == newAttempt {
+                jobs[currentIdx].state = .failed
+                jobs[currentIdx].lastError = "无效的下载链接"
+                await store.save(jobs[currentIdx])
+                await publishSnapshot(force: true)
+            }
+            return
+        }
+
         do {
             try await engine.startEngineIfNeeded()
             if globalSpeedLimitMBps > 0 {
@@ -350,26 +402,46 @@ actor QueueActor {
             }
             let stagingDir = try FileVerifier.stagingDirectory(for: destURL)
             let effectiveURL = try await resolveDownloadURLIfNeeded(stableURL)
-            let newAttempt = UUID()
+
+            // Re-check before submitting to aria2c in case the user paused/removed during probing
+            guard let preSubmitIdx = jobs.firstIndex(where: { $0.id == jobID }),
+                  jobs[preSubmitIdx].attemptID == newAttempt else {
+                return
+            }
+
             let gid = try await engine.addTask(
-                jobID: job.id,
+                jobID: jobID,
                 attemptID: newAttempt,
                 url: effectiveURL,
                 stagingDirectory: stagingDir,
                 fileName: job.fileName,
                 maxConnections: job.maxConnections
             )
-            jobs[idx].attemptID = newAttempt
-            jobs[idx].engineTaskID = gid
-            jobs[idx].state = .downloading
-            jobs[idx].speedBytesPerSec = 0
-            await store.save(jobs[idx])
+
+            guard let currentIdx = jobs.firstIndex(where: { $0.id == jobID }),
+                  jobs[currentIdx].attemptID == newAttempt else {
+                try? await engine.pause(engineTaskID: gid)
+                return
+            }
+
+            jobs[currentIdx].engineTaskID = gid
+            jobs[currentIdx].state = .downloading
+            jobs[currentIdx].speedBytesPerSec = 0
+            await store.save(jobs[currentIdx])
             engineStatusMessage = "aria2c 运行中"
         } catch {
-            let safeError = RedactedLog.sanitize(error.localizedDescription)
-            jobs[idx].state = .failed
-            jobs[idx].lastError = safeError
-            await store.save(jobs[idx])
+            guard let currentIdx = jobs.firstIndex(where: { $0.id == jobID }),
+                  jobs[currentIdx].attemptID == newAttempt else {
+                return
+            }
+            if DiskSpaceGuard.isDiskFullSystemError(error) {
+                jobs[currentIdx].state = .diskFull
+                jobs[currentIdx].lastError = "目标磁盘空间不足，已保留断点文件，清理空间后可点击继续。"
+            } else {
+                jobs[currentIdx].state = .failed
+                jobs[currentIdx].lastError = RedactedLog.sanitize(error.localizedDescription)
+            }
+            await store.save(jobs[currentIdx])
         }
         await publishSnapshot(force: true)
     }

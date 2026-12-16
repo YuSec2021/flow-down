@@ -82,6 +82,7 @@ actor Aria2Engine: TransferEngine {
     )
 
     private var process: Process?
+    private var startupTask: Task<Void, Error>?
     private var rpcPort: UInt16 = 0
     private var rpcSecret: String = ""
     private var configFileURL: URL?
@@ -138,6 +139,27 @@ actor Aria2Engine: TransferEngine {
     }
 
     func startEngineIfNeeded() async throws {
+        if let proc = process, proc.isRunning, startupTask == nil {
+            return
+        }
+        if let existing = startupTask {
+            return try await existing.value
+        }
+
+        let task = Task {
+            try await self.performStartEngine()
+        }
+        startupTask = task
+        do {
+            try await task.value
+            startupTask = nil
+        } catch {
+            startupTask = nil
+            throw error
+        }
+    }
+
+    private func performStartEngine() async throws {
         if let proc = process, proc.isRunning {
             return
         }
@@ -191,8 +213,8 @@ actor Aria2Engine: TransferEngine {
         self.rpcSecret = secret
         self.configFileURL = confURL
 
-        // Wait until RPC responds (up to ~3 seconds)
-        for _ in 0..<30 {
+        // Wait until RPC responds (75 * 40ms = ~3 seconds)
+        for _ in 0..<75 {
             if !proc.isRunning {
                 throw Aria2Error.failedToStart("进程在启动后立即退出（exit \(proc.terminationStatus)）")
             }
@@ -200,13 +222,15 @@ actor Aria2Engine: TransferEngine {
                 RedactedLog.info("aria2c started on loopback port \(port) using \(binaryURL.path)")
                 return
             }
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(40))
         }
 
         throw Aria2Error.failedToStart("RPC 端口在超时内未就绪")
     }
 
     func shutdown() async {
+        startupTask?.cancel()
+        startupTask = nil
         guard let proc = process else { return }
         if proc.isRunning {
             _ = try? await callRPC(method: "aria2.shutdown", params: [])
