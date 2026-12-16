@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct QueueListView: View {
     @Environment(AppState.self) private var appState
@@ -193,15 +194,12 @@ private struct JobRowView: View {
                 .monospacedDigit()
                 .frame(width: 92, alignment: .trailing)
 
-            // Action button
-            Button(action: onPrimaryAction) {
-                Image(systemName: actionIcon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
-            }
-            .buttonStyle(.plain)
-            .help(actionTitle)
+            // Action button with tactile haptic & spring feedback
+            TactileRowActionButton(
+                iconName: actionIcon,
+                helpText: actionTitle,
+                action: onPrimaryAction
+            )
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -227,6 +225,101 @@ private struct JobRowView: View {
         case .downloading, .queued, .probing: return "暂停"
         default: return "继续"
         }
+    }
+}
+
+private struct TactileRowActionButton: View {
+    let iconName: String
+    let helpText: String
+    let action: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovering = false
+    @State private var pulseScale: CGFloat = 1.0
+    @State private var pulseOpacity: Double = 0.0
+
+    var body: some View {
+        Button {
+            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+            triggerPulse()
+            action()
+        } label: {
+            Image(systemName: iconName)
+                .font(.system(size: 13, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace.downUp.byLayer))
+                .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72), value: iconName)
+                .frame(width: 30, height: 30)
+        }
+        .buttonStyle(TactileCircleButtonStyle(isHovering: isHovering, reduceMotion: reduceMotion))
+        .overlay {
+            if !reduceMotion {
+                Circle()
+                    .stroke(Color.accentColor, lineWidth: 1.5)
+                    .scaleEffect(pulseScale)
+                    .opacity(pulseOpacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .help(helpText)
+        .accessibilityLabel(helpText)
+    }
+
+    private func triggerPulse() {
+        guard !reduceMotion else { return }
+        var reset = Transaction()
+        reset.disablesAnimations = true
+        withTransaction(reset) {
+            pulseScale = 0.92
+            pulseOpacity = 0.55
+        }
+        withAnimation(.easeOut(duration: 0.36)) {
+            pulseScale = 1.55
+            pulseOpacity = 0.0
+        }
+    }
+}
+
+private struct TactileCircleButtonStyle: ButtonStyle {
+    let isHovering: Bool
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isPressed = configuration.isPressed
+        configuration.label
+            .foregroundStyle(isPressed ? Color.accentColor : Color.primary)
+            .background(
+                Circle()
+                    .fill(backgroundFill(isPressed: isPressed))
+            )
+            .overlay(
+                Circle()
+                    .stroke(borderStroke(isPressed: isPressed), lineWidth: 1)
+            )
+            .scaleEffect(!reduceMotion && isPressed ? 0.86 : 1.0)
+            .opacity(reduceMotion && isPressed ? 0.65 : 1.0)
+            .contentShape(Circle())
+            .animation(.easeOut(duration: 0.14), value: isHovering)
+            .animation(
+                reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.22, dampingFraction: 0.58),
+                value: isPressed
+            )
+    }
+
+    private func backgroundFill(isPressed: Bool) -> Color {
+        if isPressed {
+            return Color.accentColor.opacity(0.20)
+        }
+        return Color.primary.opacity(isHovering ? 0.13 : 0.06)
+    }
+
+    private func borderStroke(isPressed: Bool) -> Color {
+        if isPressed {
+            return Color.accentColor.opacity(0.50)
+        }
+        return Color.primary.opacity(isHovering ? 0.18 : 0.0)
     }
 }
 
