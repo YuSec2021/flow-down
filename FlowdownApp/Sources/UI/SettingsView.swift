@@ -4,6 +4,7 @@ import AppKit
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var resolvedPathText: String = "检查中…"
+    @State private var ytDlpPathText: String = "检查中…"
     @State private var systemProxyText: String = "检测中…"
     @State private var hfTokenInput: String = ""
     @State private var tokenFeedback: String?
@@ -100,6 +101,25 @@ struct SettingsView: View {
                 }
             }
 
+            Section("YouTube 解析") {
+                LabeledContent("yt-dlp") {
+                    toolPathText(ytDlpPathText)
+                }
+                LabeledContent("ffmpeg（合并高清音画）") {
+                    toolPathText(ExternalTool.ffmpeg.locate()?.path ?? "未找到，请运行 brew install ffmpeg")
+                }
+
+                HStack {
+                    TextField("留空自动使用内置或本机 yt-dlp", text: $state.customYtDlpPath)
+                        .textFieldStyle(.roundedBorder)
+                    Button("选择…") {
+                        if let path = pickExecutable() { appState.customYtDlpPath = path }
+                    }
+                }
+
+                Toggle("切回窗口时识别剪贴板中的 YouTube 链接", isOn: $state.detectsClipboardLinks)
+            }
+
             Section("开源许可声明") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Flowdown 使用独立进程方式调用 aria2（GPL-2.0-or-later）执行 HTTP/HTTPS 分段下载。")
@@ -107,6 +127,9 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     Link("aria2 源代码与许可信息（github.com/aria2/aria2）", destination: URL(string: "https://github.com/aria2/aria2")!)
                         .font(.caption)
+                    Text("YouTube 解析调用本机安装的 yt-dlp（Unlicense），音画合并调用本机安装的 FFmpeg（LGPL / GPL），均未随应用分发。请仅下载你有权保存的内容。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -114,16 +137,33 @@ struct SettingsView: View {
         .frame(width: 520, height: 530)
         .task {
             await refreshResolvedPath()
+            refreshYtDlpPath()
             systemProxyText = SystemProxyConfig.current().summaryText
         }
         .onChange(of: appState.customAria2Path) { _, _ in
             Task { await refreshResolvedPath() }
+        }
+        .onChange(of: appState.customYtDlpPath) { _, _ in
+            refreshYtDlpPath()
         }
     }
 
     private func refreshResolvedPath() async {
         let path = await appState.queue.resolvedEnginePath()
         resolvedPathText = path ?? "未找到可执行文件"
+    }
+
+    private func refreshYtDlpPath() {
+        ytDlpPathText = ExternalTool.ytDlp.locate(customPath: appState.customYtDlpPath)?.path
+            ?? "未找到，请运行 brew install yt-dlp"
+    }
+
+    private func toolPathText(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.monospaced())
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .foregroundStyle(.secondary)
     }
 
     private func saveHFToken() {
@@ -151,12 +191,14 @@ struct SettingsView: View {
     }
 
     private func pickAria2Binary() {
+        if let path = pickExecutable() { appState.customAria2Path = path }
+    }
+
+    private func pickExecutable() -> String? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            appState.customAria2Path = url.path
-        }
+        return panel.runModal() == .OK ? panel.url?.path : nil
     }
 }

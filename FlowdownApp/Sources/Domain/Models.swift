@@ -6,6 +6,7 @@ enum JobState: String, Codable, Sendable {
     case downloading
     case paused
     case retrying
+    case merging
     case verifying
     case completed
     case diskFull
@@ -19,6 +20,7 @@ enum JobState: String, Codable, Sendable {
         case .downloading: return "下载中"
         case .paused: return "已暂停"
         case .retrying: return "等待重试"
+        case .merging: return "合并音画中"
         case .verifying: return "校验中"
         case .completed: return "已完成"
         case .diskFull: return "磁盘空间不足"
@@ -28,7 +30,7 @@ enum JobState: String, Codable, Sendable {
     }
 
     var isActive: Bool {
-        self == .queued || self == .probing || self == .downloading || self == .verifying || self == .retrying
+        self == .queued || self == .probing || self == .downloading || self == .merging || self == .verifying || self == .retrying
     }
 }
 
@@ -89,6 +91,36 @@ enum SidebarFilter: Hashable, Sendable {
     }
 }
 
+/// One separately downloaded track of a media job.
+struct MediaComponent: Codable, Sendable, Equatable {
+    let formatID: String
+    let stagingFileName: String
+    var sizeBytes: Int64?
+    var isComplete: Bool = false
+}
+
+/// Tracks a media job downloads in order, merged into the final file when there is more than one.
+/// Direct URLs are deliberately absent: they are signed, expire, and are re-resolved from `urlString`.
+struct MediaJobInfo: Codable, Sendable, Equatable {
+    var components: [MediaComponent]
+
+    var requiresMerge: Bool { components.count > 1 }
+
+    var completedBytes: Int64 {
+        components.filter(\.isComplete).reduce(0) { $0 + ($1.sizeBytes ?? 0) }
+    }
+
+    var totalBytes: Int64? {
+        let sizes = components.compactMap(\.sizeBytes)
+        return sizes.count == components.count ? sizes.reduce(0, +) : nil
+    }
+
+    /// Merging writes a full second copy before the downloaded tracks can be deleted.
+    var requiredDiskBytes: Int64? {
+        totalBytes.map { requiresMerge ? $0 * 2 : $0 }
+    }
+}
+
 struct DownloadJob: Identifiable, Codable, Sendable {
     let id: UUID
     var engine: EngineKind
@@ -116,6 +148,7 @@ struct DownloadJob: Identifiable, Codable, Sendable {
     var groupName: String? = nil
     var repoID: String? = nil
     var revisionCommit: String? = nil
+    var media: MediaJobInfo? = nil
 
     var progress: Double {
         guard let total = totalBytes, total > 0 else { return 0 }
