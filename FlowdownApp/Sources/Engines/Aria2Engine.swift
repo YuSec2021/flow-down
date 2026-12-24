@@ -73,6 +73,30 @@ enum Aria2Error: LocalizedError {
     }
 }
 
+/// Thread-safe bounded ring buffer capturing aria2c stderr without blocking the pipe.
+private final class StderrBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    private let maxBytes = 4096
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        data.append(chunk)
+        if data.count > maxBytes {
+            data.removeFirst(data.count - maxBytes)
+        }
+    }
+
+    func snapshot() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+}
+
 /// Manages a bundled or local aria2c subprocess communicating over loopback JSON-RPC 2.0.
 actor Aria2Engine: TransferEngine {
     nonisolated let capabilities = EngineCapabilities(
@@ -82,6 +106,7 @@ actor Aria2Engine: TransferEngine {
     )
 
     private var process: Process?
+    private var stderrPipe: Pipe?
     private var startupTask: Task<Void, Error>?
     private var rpcPort: UInt16 = 0
     private var rpcSecret: String = ""
@@ -200,15 +225,27 @@ actor Aria2Engine: TransferEngine {
         }
         proc.arguments = args
         proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        let errPipe = Pipe()
+        let errBuffer = StderrBuffer()
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                errBuffer.append(chunk)
+            }
+        }
+        proc.standardError = errPipe
 
         do {
             try proc.run()
         } catch {
+            errPipe.fileHandleForReading.readabilityHandler = nil
             throw Aria2Error.failedToStart(error.localizedDescription)
         }
 
         self.process = proc
+        self.stderrPipe = errPipe
         self.rpcPort = port
         self.rpcSecret = secret
         self.configFileURL = confURL
@@ -216,7 +253,10 @@ actor Aria2Engine: TransferEngine {
         // Wait until RPC responds (75 * 40ms = ~3 seconds)
         for _ in 0..<75 {
             if !proc.isRunning {
-                throw Aria2Error.failedToStart("进程在启动后立即退出（exit \(proc.terminationStatus)）")
+                try? await Task.sleep(for: .milliseconds(30))
+                let detail = RedactedLog.sanitize(errBuffer.snapshot())
+                let suffix = detail.isEmpty ? "" : "：\(detail)"
+                throw Aria2Error.failedToStart("进程在启动后立即退出（exit \(proc.terminationStatus)）\(suffix)")
             }
             if (try? await callRPC(method: "aria2.getVersion", params: [])) != nil {
                 RedactedLog.info("aria2c started on loopback port \(port) using \(binaryURL.path)")
@@ -225,12 +265,17 @@ actor Aria2Engine: TransferEngine {
             try await Task.sleep(for: .milliseconds(40))
         }
 
-        throw Aria2Error.failedToStart("RPC 端口在超时内未就绪")
+        let detail = RedactedLog.sanitize(errBuffer.snapshot())
+        let suffix = detail.isEmpty ? "" : "：\(detail)"
+        throw Aria2Error.failedToStart("RPC 端口在超时内未就绪\(suffix)")
     }
 
     func shutdown() async {
         startupTask?.cancel()
         startupTask = nil
+        stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        try? stderrPipe?.fileHandleForReading.close()
+        stderrPipe = nil
         guard let proc = process else { return }
         if proc.isRunning {
             _ = try? await callRPC(method: "aria2.shutdown", params: [])
@@ -298,6 +343,11 @@ actor Aria2Engine: TransferEngine {
     func remove(engineTaskID: String) async throws {
         guard isRunning() else { return }
         _ = try? await callRPC(method: "aria2.forceRemove", params: [engineTaskID])
+        _ = try? await callRPC(method: "aria2.removeDownloadResult", params: [engineTaskID])
+    }
+
+    func removeDownloadResult(engineTaskID: String) async {
+        guard isRunning() else { return }
         _ = try? await callRPC(method: "aria2.removeDownloadResult", params: [engineTaskID])
     }
 
