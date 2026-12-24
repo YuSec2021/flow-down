@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 enum FileVerificationError: LocalizedError {
     case fileMissing(String)
@@ -28,21 +29,51 @@ enum FileVerifier {
         return cleaned
     }
 
-    /// Computes SHA-256 by streaming 4 MiB chunks so 40+ GB GGUF files never blow RAM
+    /// Computes SHA-256 by streaming through a single 4 MiB POSIX buffer with F_NOCACHE.
+    /// Avoids ObjC NSData autorelease accumulation in Swift Concurrency's cooperative thread pool
+    /// and prevents 40+ GB model verification from polluting OS page cache.
     static func computeSHA256(at url: URL) throws -> String {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw FileVerificationError.fileMissing(url.path)
+        let path = url.path
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw FileVerificationError.fileMissing(path)
         }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+
+        let fd = Darwin.open(path, O_RDONLY)
+        if fd < 0 {
+            let code = errno
+            if code == ENOENT {
+                throw FileVerificationError.fileMissing(path)
+            }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        defer { Darwin.close(fd) }
+
+        // Bypass OS unified buffer cache for single-pass large file reads
+        _ = fcntl(fd, F_NOCACHE, 1)
+
+        let chunkSize = 4 * 1024 * 1024
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: chunkSize, alignment: 4096)
+        defer { buffer.deallocate() }
+        guard let baseAddress = buffer.baseAddress else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOMEM))
+        }
 
         var hasher = SHA256()
-        let chunkSize = 4 * 1024 * 1024
         while true {
-            let data = try handle.read(upToCount: chunkSize) ?? Data()
-            if data.isEmpty { break }
-            hasher.update(data: data)
+            let bytesRead = Darwin.read(fd, baseAddress, chunkSize)
+            if bytesRead > 0 {
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(start: baseAddress, count: bytesRead))
+            } else if bytesRead == 0 {
+                break
+            } else {
+                let code = errno
+                if code == EINTR {
+                    continue
+                }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
         }
+
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
     }
