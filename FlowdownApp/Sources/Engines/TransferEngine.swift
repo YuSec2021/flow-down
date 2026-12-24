@@ -1,5 +1,13 @@
 import Foundation
 
+/// Per-request overrides for sources that need specific headers or smaller segments.
+struct TransferRequestOptions: Sendable, Equatable {
+    var httpHeaders: [String: String] = [:]
+    var minSplitSizeMiB: Int?
+
+    static let standard = TransferRequestOptions()
+}
+
 /// Protocol abstracting download engines (aria2c HTTP/HTTPS, Hugging Face Xet, etc.)
 protocol TransferEngine: Sendable {
     var capabilities: EngineCapabilities { get }
@@ -11,7 +19,8 @@ protocol TransferEngine: Sendable {
         url: URL,
         stagingDirectory: URL,
         fileName: String,
-        maxConnections: Int
+        maxConnections: Int,
+        requestOptions: TransferRequestOptions
     ) async throws -> String
     func pause(engineTaskID: String) async throws
     func resume(engineTaskID: String) async throws

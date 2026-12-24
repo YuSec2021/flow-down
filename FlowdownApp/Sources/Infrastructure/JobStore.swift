@@ -6,9 +6,10 @@ actor JobStore {
     private var db: OpaquePointer?
     private let dbURL: URL
 
-    init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("Flowdown", isDirectory: true)
+    init(directory: URL? = nil) {
+        let dir = directory ?? FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("Flowdown", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.dbURL = dir.appendingPathComponent("flowdown.db")
     }

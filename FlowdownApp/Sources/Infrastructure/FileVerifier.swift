@@ -82,6 +82,19 @@ enum FileVerifier {
         }
     }
 
+    /// Turns a free-form title into a filename. Unlike `sanitizeFilename`, slashes are part of the title, not a path.
+    static func fileName(fromTitle title: String, fileExtension: String) -> String {
+        var stem = title
+            .components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters).union(.newlines))
+            .joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while stem.hasPrefix(".") { stem.removeFirst() }
+        // APFS caps names at 255 bytes; leave room for the extension and a conflict suffix.
+        while stem.utf8.count > 200 { stem.removeLast() }
+        stem = stem.trimmingCharacters(in: .whitespaces)
+        return "\(stem.isEmpty ? "video" : stem).\(fileExtension)"
+    }
+
     /// Returns a same-volume staging directory inside destination directory (.flowdown-staging)
     static func stagingDirectory(for destinationDirectory: URL) throws -> URL {
         let staging = destinationDirectory.appendingPathComponent(".flowdown-staging", isDirectory: true)

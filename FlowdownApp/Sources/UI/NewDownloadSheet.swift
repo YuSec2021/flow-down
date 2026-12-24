@@ -16,6 +16,25 @@ struct NewDownloadSheet: View {
     @State private var selectedFilePaths: Set<String> = []
     @State private var repoErrorMessage: String?
 
+    // YouTube resolution state
+    @State private var mediaResolution: MediaResolution = .loading
+    @State private var selectedMediaOptionID: String?
+    @State private var mediaRetryCount: Int = 0
+
+    private struct MediaRequest: Equatable {
+        let link: YouTubeLink?
+        let retry: Int
+    }
+
+    private var youTubeLink: YouTubeLink? { YouTubeLink(urlText) }
+
+    private var selectedMedia: (media: ResolvedMedia, option: MediaOption)? {
+        guard youTubeLink != nil, case .resolved(let media) = mediaResolution,
+              media.pageURL == youTubeLink?.pageURL,
+              let option = media.options.first(where: { $0.id == selectedMediaOptionID }) else { return nil }
+        return (media, option)
+    }
+
     private var parsedURL: URL? {
         guard let url = URL(string: urlText.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(),
@@ -51,6 +70,10 @@ struct NewDownloadSheet: View {
         if resolvedRepo != nil {
             return !selectedFilePaths.isEmpty
         }
+        if youTubeLink != nil {
+            guard let option = selectedMedia?.option else { return false }
+            return !option.requiresMerge || MediaMerger.isAvailable
+        }
         return isSingleDirectDownloadReady
     }
 
@@ -60,7 +83,7 @@ struct NewDownloadSheet: View {
                 .font(.title2.bold())
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("下载链接（支持 HTTPS 直链或 Hugging Face 仓库 / 文件链接）")
+                Text("下载链接（支持 HTTPS 直链、YouTube 视频或 Hugging Face 仓库 / 文件链接）")
                     .font(.callout)
                 TextField("https://…", text: $urlText)
                     .textFieldStyle(.roundedBorder)
@@ -71,7 +94,11 @@ struct NewDownloadSheet: View {
                     }
             }
 
-            if let target = hfTarget {
+            if youTubeLink != nil {
+                YouTubeSection(resolution: mediaResolution, selectedOptionID: $selectedMediaOptionID) {
+                    mediaRetryCount += 1
+                }
+            } else if let target = hfTarget {
                 hfDetectionBanner(target)
             } else if let preview = parsedPreview {
                 HStack(spacing: 8) {
@@ -133,7 +160,7 @@ struct NewDownloadSheet: View {
                     )
                     .textFieldStyle(.roundedBorder)
                     .font(.callout.monospaced())
-                    .disabled(resolvedRepo != nil)
+                    .disabled(resolvedRepo != nil || youTubeLink != nil)
                 }
             }
 
@@ -155,14 +182,53 @@ struct NewDownloadSheet: View {
         }
         .padding(22)
         .frame(width: resolvedRepo != nil ? 560 : 480)
+        .task(id: MediaRequest(link: youTubeLink, retry: mediaRetryCount)) {
+            await resolveMedia()
+        }
+        .onChange(of: appState.pendingLink) { _, _ in
+            // Never overwrite something the user is already working on
+            if urlText.isEmpty { takePendingLink() }
+        }
         .onAppear {
             destinationPath = appState.defaultDestinationPath
             maxConnections = appState.defaultMaxConnections
+            if takePendingLink() { return }
+            appState.clipboard.markSeen()
             if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
                clip.hasPrefix("http://") || clip.hasPrefix("https://") {
                 urlText = clip
             }
         }
+    }
+
+    @discardableResult
+    private func takePendingLink() -> Bool {
+        guard let link = appState.pendingLink else { return false }
+        appState.pendingLink = nil
+        urlText = link.pageURL.absoluteString
+        return true
+    }
+
+    /// Runs inside `.task(id:)`, so editing the link or closing the sheet cancels the yt-dlp process.
+    private func resolveMedia() async {
+        guard let link = youTubeLink else { return }
+        mediaResolution = .loading
+        selectedMediaOptionID = nil
+        do {
+            let media = try await appState.queue.resolveMedia(link)
+            try Task.checkCancellation()
+            mediaResolution = .resolved(media)
+            selectedMediaOptionID = Self.defaultOption(in: media.options, canMerge: MediaMerger.isAvailable)?.id
+        } catch {
+            guard !Task.isCancelled else { return }
+            mediaResolution = .failed(RedactedLog.sanitize(error.localizedDescription))
+        }
+    }
+
+    /// Best H.264-era quality (1080p or below) by default; higher ones are an explicit choice.
+    nonisolated static func defaultOption(in options: [MediaOption], canMerge: Bool) -> MediaOption? {
+        let usable = options.filter { canMerge || !$0.requiresMerge }
+        return usable.first { ($0.videoQuality ?? .max) <= 1080 } ?? usable.first ?? options.first
     }
 
     private var primaryButtonTitle: String {
@@ -324,6 +390,14 @@ struct NewDownloadSheet: View {
             appState.addHuggingFaceBatch(
                 repository: repo,
                 files: files,
+                destination: destinationPath,
+                maxConnections: maxConnections
+            )
+        } else if youTubeLink != nil {
+            guard let selected = selectedMedia else { return }
+            appState.addMediaDownload(
+                media: selected.media,
+                option: selected.option,
                 destination: destinationPath,
                 maxConnections: maxConnections
             )
