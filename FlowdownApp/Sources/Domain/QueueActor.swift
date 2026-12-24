@@ -856,12 +856,17 @@ actor QueueActor {
                 overwrite: false
             )
 
-            // Clean up leftover .aria2 metadata if any
+            // Clean up leftover .aria2 metadata and completed aria2 download result
             try? FileManager.default.removeItem(atPath: stagingPath + ".aria2")
+            if let gid = job.engineTaskID {
+                await engine.removeDownloadResult(engineTaskID: gid)
+            }
 
             if let currentIdx = jobs.firstIndex(where: { $0.id == jobID }) {
                 jobs[currentIdx].fileName = finalURL.lastPathComponent
                 jobs[currentIdx].stagingPath = finalURL.path
+                jobs[currentIdx].engineTaskID = nil
+                jobs[currentIdx].bitfieldHex = nil
                 jobs[currentIdx].state = .completed
                 jobs[currentIdx].expectedSHA256 = computedHash
                 jobs[currentIdx].verifiedAt = Date()

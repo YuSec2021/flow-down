@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import Flowdown
 
 final class FlowdownTests: XCTestCase {
@@ -337,5 +338,33 @@ final class FlowdownTests: XCTestCase {
         XCTAssertTrue(DiskSpaceGuard.isDiskFullSystemError(posixENOSPC))
         let cocoaOutOfSpace = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)
         XCTAssertTrue(DiskSpaceGuard.isDiskFullSystemError(cocoaOutOfSpace))
+    }
+
+    func testFileVerifierComputeSHA256MultiChunkAndEmpty() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // 1. Empty file
+        let emptyURL = tmpDir.appendingPathComponent("empty.bin")
+        try Data().write(to: emptyURL)
+        let emptyExpected = SHA256.hash(data: Data()).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(try FileVerifier.computeSHA256(at: emptyURL), emptyExpected)
+
+        // 2. 9 MiB file spanning 3 reads of the 4 MiB POSIX buffer (4 + 4 + 1 MiB)
+        let nineMiB = 9 * 1024 * 1024
+        var payload = Data(count: nineMiB)
+        payload.withUnsafeMutableBytes { rawBuf in
+            let ptr = rawBuf.bindMemory(to: UInt8.self)
+            for i in 0..<nineMiB {
+                ptr[i] = UInt8((i &* 31 &+ 17) & 0xFF)
+            }
+        }
+        let multiURL = tmpDir.appendingPathComponent("nine-mib.bin")
+        try payload.write(to: multiURL)
+
+        let expectedDigest = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let actualDigest = try FileVerifier.computeSHA256(at: multiURL)
+        XCTAssertEqual(actualDigest, expectedDigest)
     }
 }
