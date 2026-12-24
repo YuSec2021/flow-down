@@ -8,3 +8,4 @@
 
 | 编号 | 决策 | 状态 | 日期 |
 | --- | --- | --- | --- |
+| [0001](0001-youtube-via-yt-dlp.md) | YouTube 解析复用本机 yt-dlp，高清音画由 ffmpeg 合并 | Proposed | 2026-12-24 |

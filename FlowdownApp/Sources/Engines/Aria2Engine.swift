@@ -301,7 +301,8 @@ actor Aria2Engine: TransferEngine {
         url: URL,
         stagingDirectory: URL,
         fileName: String,
-        maxConnections: Int
+        maxConnections: Int,
+        requestOptions: TransferRequestOptions = .standard
     ) async throws -> String {
         try await startEngineIfNeeded()
         let clamped = max(1, min(16, maxConnections))
@@ -322,12 +323,34 @@ actor Aria2Engine: TransferEngine {
         if let httpsProxy = proxy.httpsProxy {
             options["https-proxy"] = httpsProxy
         }
+        options.merge(Self.rpcOptions(for: requestOptions)) { _, override in override }
         let result = try await callRPC(method: "aria2.addUri", params: [[url.absoluteString], options])
         guard let gid = result as? String else {
             throw Aria2Error.invalidResponse
         }
         RedactedLog.info("Added aria2 task \(gid) for \(url.absoluteString)")
         return gid
+    }
+
+    /// aria2 has a dedicated User-Agent option; everything else is passed as raw header lines.
+    static func rpcOptions(for request: TransferRequestOptions) -> [String: Any] {
+        var options: [String: Any] = [:]
+        var headerLines: [String] = []
+        for (name, value) in request.httpHeaders.sorted(by: { $0.key < $1.key }) {
+            guard !(name + value).contains(where: \.isNewline) else { continue }
+            if name.lowercased() == "user-agent" {
+                options["user-agent"] = value
+            } else {
+                headerLines.append("\(name): \(value)")
+            }
+        }
+        if !headerLines.isEmpty {
+            options["header"] = headerLines
+        }
+        if let mib = request.minSplitSizeMiB {
+            options["min-split-size"] = "\(mib)M"
+        }
+        return options
     }
 
     func pause(engineTaskID: String) async throws {
