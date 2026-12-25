@@ -1,8 +1,8 @@
 # ADR-0001：YouTube 解析复用本机 yt-dlp，高清音画由 ffmpeg 合并
 
-- 状态：Proposed
+- 状态：Accepted
 - 日期：2026-12-24
-- 决策者：待 PR 审阅确认
+- 决策者：YuSec2021
 - 相关 ADR / Issue：[#11](https://github.com/YuSec2021/flow-down/issues/11)
 
 ## 背景与约束
