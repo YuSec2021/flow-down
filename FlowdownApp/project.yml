@@ -16,6 +16,7 @@ targets:
     platform: macOS
     sources:
       - path: Sources
+      - path: Resources/Assets.xcassets
     resources:
       - path: Resources/Info.plist
         buildPhase: none
@@ -24,7 +25,7 @@ targets:
         INFOPLIST_FILE: Resources/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.flowdown.app
         PRODUCT_NAME: Flowdown
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     postBuildScripts:
       - name: Bundle self-contained aria2c
         basedOnDependencyAnalysis: false
