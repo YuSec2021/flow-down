@@ -7,6 +7,7 @@
 - `UI/`（`Sidebar`、`QueueTable`、`TransferInspector`、`NewDownloadSheet`、`Settings`）：仅订阅 `QueueActor` 发布的快照与触发用户意图，不直接访问 SQLite、进程或网络。
 - `Domain/`（`Models`、`QueueActor`、`TransferEvent`）：维护任务状态机、`attemptID` 防串扰、限流快照与持久化协调；通过 `TransferEngine` 协议隔离外部引擎。
 - `Engines/`（`TransferEngine`、`Aria2Engine`、`HuggingFaceEngine`）：封装内置签名 `aria2c`（回环 JSON-RPC）与官方 `huggingface_hub` + `hf-xet` 运行时；不自研分段调度引擎。
+- YouTube：`MediaExtractor` 调用本机 `yt-dlp` 取得元数据与直链，仍由 `Aria2Engine` 下载，分离流经 `MediaMerger` 调用本机 `ffmpeg` 无损合并；`QueueActor` 负责编排，见 [ADR-0001](../adr/0001-youtube-via-yt-dlp.md)。
 - `Infrastructure/`（`JobStore`、`FileVerifier`、`RedactedLog`、`EngineProcess`）：负责 SQLite WAL 持久化、分块 `CryptoKit SHA256` 校验、同卷原子移动、脱敏日志与子进程生命周期。
 
 ## 契约与演进边界

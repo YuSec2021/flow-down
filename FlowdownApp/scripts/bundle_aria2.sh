@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
 APP_PATH="${1:-${BUILT_PRODUCTS_DIR:-}/${WRAPPER_NAME:-}}"
 if [[ -z "${APP_PATH}" || "${APP_PATH}" == "/" ]]; then
   echo "Usage: $0 /path/to/Flowdown.app" >&2
@@ -8,12 +11,19 @@ if [[ -z "${APP_PATH}" || "${APP_PATH}" == "/" ]]; then
 fi
 
 SIGN_IDENTITY="${CODE_SIGN_IDENTITY:--}"
+REQUIRE_PORTABLE_MINOS="${REQUIRE_PORTABLE_MINOS:-0}"
+MAX_MINOS="${MAX_ALLOWED_MINOS:-15.0}"
 HELPERS_DIR="${APP_PATH}/Contents/Helpers"
 FRAMEWORKS_DIR="${APP_PATH}/Contents/Frameworks"
 
-# Locate local aria2c binary
+# Locate aria2c: explicit env override > portable vendor build > Homebrew/system fallbacks
 ARIA2_SRC=""
-for candidate in "/opt/homebrew/bin/aria2c" "/usr/local/bin/aria2c" "$(command -v aria2c 2>/dev/null || true)"; do
+for candidate in \
+  "${ARIA2C_BIN:-}" \
+  "${APP_ROOT}/build/vendor/aria2c" \
+  "/opt/homebrew/bin/aria2c" \
+  "/usr/local/bin/aria2c" \
+  "$(command -v aria2c 2>/dev/null || true)"; do
   if [[ -n "${candidate}" && -x "${candidate}" ]]; then
     ARIA2_SRC="${candidate}"
     break
@@ -26,6 +36,9 @@ if [[ -z "${ARIA2_SRC}" ]]; then
 fi
 
 mkdir -p "${HELPERS_DIR}" "${FRAMEWORKS_DIR}"
+# Remove stale dylibs from previous builds (e.g. switching from Homebrew aria2c to zero-dylib portable aria2c)
+rm -f "${FRAMEWORKS_DIR}"/*.dylib
+
 TARGET_ARIA2="${HELPERS_DIR}/aria2c"
 cp -fL "${ARIA2_SRC}" "${TARGET_ARIA2}"
 chmod 755 "${TARGET_ARIA2}"
@@ -65,14 +78,14 @@ resolve_dep_path() {
   return 1
 }
 
-# Breadth-first copy & rewrite of all transitive non-system dylibs
+# Breadth-first copy & rewrite of all transitive non-system dylibs (if any)
 PROCESSED_FILE="$(mktemp)"
 QUEUE_FILE="$(mktemp)"
 trap 'rm -f "${PROCESSED_FILE}" "${QUEUE_FILE}"' EXIT
 
 process_binary() {
   local bin_path="$1"
-  local ref_prefix="$2" # "@executable_path/../Frameworks" for aria2c, "@loader_path" for dylibs
+  local ref_prefix="$2"
   local orig_src="$3"
 
   while IFS= read -r dep; do
@@ -80,7 +93,6 @@ process_binary() {
     local dep_base
     dep_base="$(basename "${dep}")"
 
-    # Skip self-reference
     if [[ "${dep_base}" == "$(basename "${bin_path}")" && "${ref_prefix}" == "@loader_path" ]]; then
       continue
     fi
@@ -136,11 +148,37 @@ verify_clean() {
   fi
 }
 
+verify_minos() {
+  local target="$1"
+  local minos
+  minos="$(otool -l "${target}" | awk '/minos / {print $2; exit}')"
+  if [[ -z "${minos}" ]]; then
+    minos="$(otool -l "${target}" | awk '/LC_VERSION_MIN_MACOSX/,/sdk / {if ($1 == "version") {print $2; exit}}')"
+  fi
+  if [[ -z "${minos}" ]]; then
+    return 0
+  fi
+  # Compare version strings using sort -V
+  local highest
+  highest="$(printf '%s\n%s\n' "${minos}" "${MAX_MINOS}" | sort -V | tail -n 1)"
+  if [[ "${highest}" != "${MAX_MINOS}" ]]; then
+    echo "error: ${target} requires macOS minos ${minos} (> allowed ${MAX_MINOS}). Run FlowdownApp/scripts/build_portable_aria2.sh first." >&2
+    exit 1
+  fi
+}
+
 verify_clean "${TARGET_ARIA2}"
+if [[ "${REQUIRE_PORTABLE_MINOS}" == "1" ]]; then
+  verify_minos "${TARGET_ARIA2}"
+fi
+
 if compgen -G "${FRAMEWORKS_DIR}/*.dylib" > /dev/null; then
   for dylib in "${FRAMEWORKS_DIR}"/*.dylib; do
     verify_clean "${dylib}"
+    if [[ "${REQUIRE_PORTABLE_MINOS}" == "1" ]]; then
+      verify_minos "${dylib}"
+    fi
   done
 fi
 
-echo "Bundled self-contained aria2c into ${TARGET_ARIA2} (verified zero external Homebrew dependencies)."
+echo "Bundled self-contained aria2c from ${ARIA2_SRC} into ${TARGET_ARIA2}."

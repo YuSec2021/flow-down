@@ -32,6 +32,9 @@ final class AppState {
     var engineStatusMessage: String = "正在初始化引擎…"
     var alertMessage: String?
     var hasHuggingFaceToken: Bool = false
+    /// Link picked up from the clipboard, waiting for the new-download sheet to consume it.
+    var pendingLink: YouTubeLink?
+    let clipboard = ClipboardWatcher()
 
     // Persisted user preferences
     var defaultMaxConnections: Int {
@@ -49,6 +52,15 @@ final class AppState {
             syncSettingsToQueue()
         }
     }
+    var customYtDlpPath: String {
+        didSet {
+            UserDefaults.standard.set(customYtDlpPath, forKey: "flowdown.customYtDlpPath")
+            syncSettingsToQueue()
+        }
+    }
+    var detectsClipboardLinks: Bool {
+        didSet { UserDefaults.standard.set(detectsClipboardLinks, forKey: "flowdown.detectsClipboardLinks") }
+    }
     var defaultDestinationPath: String {
         didSet { UserDefaults.standard.set(defaultDestinationPath, forKey: "flowdown.defaultDestinationPath") }
     }
@@ -65,6 +77,8 @@ final class AppState {
         self.defaultMaxConnections = savedConns > 0 ? savedConns : 8
         self.globalSpeedLimitMBps = defaults.integer(forKey: "flowdown.globalSpeedLimitMBps")
         self.customAria2Path = defaults.string(forKey: "flowdown.customAria2Path") ?? ""
+        self.customYtDlpPath = defaults.string(forKey: "flowdown.customYtDlpPath") ?? ""
+        self.detectsClipboardLinks = defaults.object(forKey: "flowdown.detectsClipboardLinks") as? Bool ?? true
         let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first?.path ?? "~/Downloads"
         self.defaultDestinationPath = defaults.string(forKey: "flowdown.defaultDestinationPath") ?? downloadsDir
         self.appearance = AppAppearance(rawValue: defaults.string(forKey: "flowdown.appearance") ?? "") ?? .system
@@ -87,7 +101,8 @@ final class AppState {
             }
             await queue.updateSettings(
                 globalSpeedLimitMBps: globalSpeedLimitMBps,
-                customAria2Path: customAria2Path
+                customAria2Path: customAria2Path,
+                customYtDlpPath: customYtDlpPath
             )
             await queue.bootstrap()
         }
@@ -165,6 +180,35 @@ final class AppState {
         }
     }
 
+    func addMediaDownload(media: ResolvedMedia, option: MediaOption, destination: String, maxConnections: Int) {
+        Task {
+            do {
+                let created = try await queue.addMediaDownload(
+                    media: media,
+                    option: option,
+                    destinationDirectory: destination,
+                    maxConnections: maxConnections
+                )
+                selectedFilter = .all
+                searchText = ""
+                selectedJobID = created.id
+                showInspector = true
+            } catch {
+                alertMessage = RedactedLog.sanitize(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Opens the new-download sheet when the user copied a YouTube link elsewhere and came back.
+    func handleActivation() {
+        guard detectsClipboardLinks else { return }
+        Task {
+            guard let link = await clipboard.newYouTubeLink() else { return }
+            pendingLink = link
+            showNewDownloadSheet = true
+        }
+    }
+
     func addHuggingFaceBatch(
         repository: HFResolvedRepository,
         files: [HFRepoFile],
@@ -239,8 +283,9 @@ final class AppState {
     private func syncSettingsToQueue() {
         let limit = globalSpeedLimitMBps
         let path = customAria2Path
+        let ytDlpPath = customYtDlpPath
         Task {
-            await queue.updateSettings(globalSpeedLimitMBps: limit, customAria2Path: path)
+            await queue.updateSettings(globalSpeedLimitMBps: limit, customAria2Path: path, customYtDlpPath: ytDlpPath)
         }
     }
 }

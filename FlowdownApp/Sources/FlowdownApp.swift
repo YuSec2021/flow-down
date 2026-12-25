@@ -50,6 +50,9 @@ struct FlowdownApp: App {
                 .environment(appState)
                 .preferredColorScheme(appState.appearance.colorScheme)
                 .frame(minWidth: 880, minHeight: 600)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    appState.handleActivation()
+                }
                 .onAppear {
                     appDelegate.onTerminate = { [appState] in
                         await appState.shutdown()
