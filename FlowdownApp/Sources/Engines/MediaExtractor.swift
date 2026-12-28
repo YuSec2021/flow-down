@@ -36,8 +36,61 @@ struct ResolvedMedia: Sendable, Equatable {
     let streams: [MediaStream]
 }
 
+enum YouTubeCookieMode: String, CaseIterable, Identifiable, Sendable {
+    case none
+    case browser
+    case file
+
+    var id: String { rawValue }
+
+    var displayTitle: String {
+        switch self {
+        case .none: return "不使用"
+        case .browser: return "从浏览器读取"
+        case .file: return "Cookies 文件"
+        }
+    }
+}
+
+enum YouTubeCookieBrowser: String, CaseIterable, Identifiable, Sendable {
+    case chrome
+    case safari
+    case edge
+    case firefox
+    case brave
+    case chromium
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .chrome: return "Google Chrome"
+        case .safari: return "Safari"
+        case .edge: return "Microsoft Edge"
+        case .firefox: return "Firefox"
+        case .brave: return "Brave"
+        case .chromium: return "Chromium"
+        }
+    }
+}
+
+enum YouTubeCookieConfig: Sendable, Equatable {
+    case none
+    case browser(YouTubeCookieBrowser)
+    case file(String)
+
+    static func from(mode: YouTubeCookieMode, browser: YouTubeCookieBrowser, filePath: String) -> YouTubeCookieConfig {
+        switch mode {
+        case .none: return .none
+        case .browser: return .browser(browser)
+        case .file: return .file(filePath)
+        }
+    }
+}
+
 enum MediaExtractorError: LocalizedError, Equatable {
     case toolNotFound
+    case authenticationRequired(String)
     case extractionFailed(String)
     case invalidOutput
     case liveUnsupported
@@ -48,6 +101,8 @@ enum MediaExtractorError: LocalizedError, Equatable {
         switch self {
         case .toolNotFound:
             return "未检测到 yt-dlp。请在终端运行 brew install yt-dlp，或在设置中指定其路径。"
+        case .authenticationRequired:
+            return "YouTube 要求登录验证，请在「设置 → YouTube 解析」中选择已登录的浏览器或导入 cookies.txt 后重试。"
         case .extractionFailed(let reason):
             return "视频解析失败：\(reason)"
         case .invalidOutput:
@@ -63,27 +118,45 @@ enum MediaExtractorError: LocalizedError, Equatable {
 }
 
 protocol MediaExtracting: Sendable {
-    func resolve(_ pageURL: URL, customToolPath: String?) async throws -> ResolvedMedia
+    func resolve(_ pageURL: URL, customToolPath: String?, cookies: YouTubeCookieConfig) async throws -> ResolvedMedia
+}
+
+extension MediaExtracting {
+    func resolve(_ pageURL: URL, customToolPath: String?) async throws -> ResolvedMedia {
+        try await resolve(pageURL, customToolPath: customToolPath, cookies: .none)
+    }
 }
 
 /// Delegates signature handling and format discovery to yt-dlp.
 struct YtDlpExtractor: MediaExtracting {
-    func resolve(_ pageURL: URL, customToolPath: String?) async throws -> ResolvedMedia {
+    func resolve(
+        _ pageURL: URL,
+        customToolPath: String?,
+        cookies: YouTubeCookieConfig = .none
+    ) async throws -> ResolvedMedia {
         guard let tool = ExternalTool.ytDlp.locate(customPath: customToolPath) else {
             throw MediaExtractorError.toolNotFound
         }
         let output = try await ProcessRunner.run(
             executable: tool,
-            arguments: Self.arguments(for: pageURL, proxy: SystemProxyConfig.current()),
+            arguments: Self.arguments(for: pageURL, proxy: SystemProxyConfig.current(), cookies: cookies),
             timeout: .seconds(120)
         )
         guard output.status == 0 else {
-            throw MediaExtractorError.extractionFailed(Self.failureReason(from: output.stderrText))
+            let reason = Self.failureReason(from: output.stderrText)
+            if Self.isYouTubeAuthRequired(in: output.stderrText) || Self.isYouTubeAuthRequired(in: reason) {
+                throw MediaExtractorError.authenticationRequired(reason)
+            }
+            throw MediaExtractorError.extractionFailed(reason)
         }
         return try Self.decode(output.stdout, pageURL: pageURL)
     }
 
-    static func arguments(for pageURL: URL, proxy: SystemProxyConfig) -> [String] {
+    static func arguments(
+        for pageURL: URL,
+        proxy: SystemProxyConfig,
+        cookies: YouTubeCookieConfig = .none
+    ) -> [String] {
         var args = [
             "--ignore-config",
             "--dump-single-json",
@@ -91,10 +164,31 @@ struct YtDlpExtractor: MediaExtracting {
             "--no-progress",
             "--socket-timeout", "20"
         ]
+        switch cookies {
+        case .none:
+            break
+        case .browser(let browser):
+            args += ["--cookies-from-browser", browser.rawValue]
+        case .file(let rawPath):
+            let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let expanded = (trimmed as NSString).expandingTildeInPath
+                args += ["--cookies", expanded]
+            }
+        }
         if let proxyURL = proxy.httpsProxy ?? proxy.httpProxy {
             args += ["--proxy", proxyURL]
         }
         return args + ["--", pageURL.absoluteString]
+    }
+
+    static func isYouTubeAuthRequired(in message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("sign in to confirm you're not a bot")
+            || lower.contains("sign in to confirm you’re not a bot")
+            || lower.contains("not a bot")
+            || lower.contains("--cookies-from-browser")
+            || lower.contains("--cookies for the authentication")
     }
 
     static func failureReason(from stderr: String) -> String {

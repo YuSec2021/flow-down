@@ -219,9 +219,19 @@ struct NewDownloadSheet: View {
             try Task.checkCancellation()
             mediaResolution = .resolved(media)
             selectedMediaOptionID = Self.defaultOption(in: media.options, canMerge: MediaMerger.isAvailable)?.id
+        } catch let err as MediaExtractorError {
+            guard !Task.isCancelled else { return }
+            let needsAuth: Bool
+            if case .authenticationRequired = err {
+                needsAuth = true
+            } else {
+                needsAuth = YtDlpExtractor.isYouTubeAuthRequired(in: err.localizedDescription)
+            }
+            mediaResolution = .failed(RedactedLog.sanitize(err.localizedDescription), needsAuthentication: needsAuth)
         } catch {
             guard !Task.isCancelled else { return }
-            mediaResolution = .failed(RedactedLog.sanitize(error.localizedDescription))
+            let message = RedactedLog.sanitize(error.localizedDescription)
+            mediaResolution = .failed(message, needsAuthentication: YtDlpExtractor.isYouTubeAuthRequired(in: message))
         }
     }
 

@@ -7,6 +7,7 @@ actor QueueActor {
     private let hfClient: HuggingFaceHubClient
     private let mediaExtractor: any MediaExtracting
     private var customYtDlpPath: String?
+    private var youtubeCookies: YouTubeCookieConfig = .none
     /// Freshly resolved streams, kept in memory only because the URLs are signed and expire.
     private var resolvedStreams: [UUID: (streams: [MediaStream], resolvedAt: Date)] = [:]
     private var finalizeTasks: [UUID: Task<Void, Never>] = [:]
@@ -90,8 +91,14 @@ actor QueueActor {
         await engine.shutdown()
     }
 
-    func updateSettings(globalSpeedLimitMBps: Int, customAria2Path: String?, customYtDlpPath: String?) async {
+    func updateSettings(
+        globalSpeedLimitMBps: Int,
+        customAria2Path: String?,
+        customYtDlpPath: String?,
+        youtubeCookies: YouTubeCookieConfig = .none
+    ) async {
         self.customYtDlpPath = customYtDlpPath
+        self.youtubeCookies = youtubeCookies
         self.globalSpeedLimitMBps = max(0, globalSpeedLimitMBps)
         await engine.setCustomBinaryPath(customAria2Path)
         let bytesPerSec = Int64(self.globalSpeedLimitMBps) * 1_000_000
@@ -258,7 +265,7 @@ actor QueueActor {
     // MARK: - Media (yt-dlp + aria2c + ffmpeg)
 
     func resolveMedia(_ link: YouTubeLink) async throws -> ResolvedMedia {
-        try await mediaExtractor.resolve(link.pageURL, customToolPath: customYtDlpPath)
+        try await mediaExtractor.resolve(link.pageURL, customToolPath: customYtDlpPath, cookies: youtubeCookies)
     }
 
     func addMediaDownload(
@@ -400,7 +407,7 @@ actor QueueActor {
             return stream
         }
         guard let pageURL = URL(string: pageURLString) else { throw URLError(.badURL) }
-        let media = try await mediaExtractor.resolve(pageURL, customToolPath: customYtDlpPath)
+        let media = try await mediaExtractor.resolve(pageURL, customToolPath: customYtDlpPath, cookies: youtubeCookies)
         guard let stream = media.streams.first(where: { $0.formatID == component.formatID }) else {
             throw MediaExtractorError.formatUnavailable
         }
