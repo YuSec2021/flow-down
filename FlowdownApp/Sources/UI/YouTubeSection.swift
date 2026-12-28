@@ -3,7 +3,7 @@ import SwiftUI
 enum MediaResolution {
     case loading
     case resolved(ResolvedMedia)
-    case failed(String)
+    case failed(String, needsAuthentication: Bool = false)
 }
 
 /// Title, duration and quality picker shown in the new-download sheet for a YouTube link.
@@ -55,15 +55,23 @@ struct YouTubeSection: View {
                     }
                 }
                 Spacer()
-            case .failed(let message):
+            case .failed(let message, let needsAuthentication):
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                 Spacer()
-                Button("重试", action: onRetry)
-                    .controlSize(.small)
+                HStack(spacing: 6) {
+                    if needsAuthentication {
+                        SettingsLink {
+                            Text("打开设置")
+                        }
+                        .controlSize(.small)
+                    }
+                    Button("重试", action: onRetry)
+                        .controlSize(.small)
+                }
             }
         }
     }

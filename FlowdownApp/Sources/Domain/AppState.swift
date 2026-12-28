@@ -58,6 +58,27 @@ final class AppState {
             syncSettingsToQueue()
         }
     }
+    var youtubeCookieMode: YouTubeCookieMode {
+        didSet {
+            UserDefaults.standard.set(youtubeCookieMode.rawValue, forKey: "flowdown.youtubeCookieMode")
+            syncSettingsToQueue()
+        }
+    }
+    var youtubeCookieBrowser: YouTubeCookieBrowser {
+        didSet {
+            UserDefaults.standard.set(youtubeCookieBrowser.rawValue, forKey: "flowdown.youtubeCookieBrowser")
+            syncSettingsToQueue()
+        }
+    }
+    var youtubeCookieFilePath: String {
+        didSet {
+            UserDefaults.standard.set(youtubeCookieFilePath, forKey: "flowdown.youtubeCookieFilePath")
+            syncSettingsToQueue()
+        }
+    }
+    var youtubeCookieConfig: YouTubeCookieConfig {
+        .from(mode: youtubeCookieMode, browser: youtubeCookieBrowser, filePath: youtubeCookieFilePath)
+    }
     var detectsClipboardLinks: Bool {
         didSet { UserDefaults.standard.set(detectsClipboardLinks, forKey: "flowdown.detectsClipboardLinks") }
     }
@@ -78,6 +99,9 @@ final class AppState {
         self.globalSpeedLimitMBps = defaults.integer(forKey: "flowdown.globalSpeedLimitMBps")
         self.customAria2Path = defaults.string(forKey: "flowdown.customAria2Path") ?? ""
         self.customYtDlpPath = defaults.string(forKey: "flowdown.customYtDlpPath") ?? ""
+        self.youtubeCookieMode = YouTubeCookieMode(rawValue: defaults.string(forKey: "flowdown.youtubeCookieMode") ?? "") ?? .none
+        self.youtubeCookieBrowser = YouTubeCookieBrowser(rawValue: defaults.string(forKey: "flowdown.youtubeCookieBrowser") ?? "") ?? .chrome
+        self.youtubeCookieFilePath = defaults.string(forKey: "flowdown.youtubeCookieFilePath") ?? ""
         self.detectsClipboardLinks = defaults.object(forKey: "flowdown.detectsClipboardLinks") as? Bool ?? true
         let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first?.path ?? "~/Downloads"
         self.defaultDestinationPath = defaults.string(forKey: "flowdown.defaultDestinationPath") ?? downloadsDir
@@ -102,7 +126,8 @@ final class AppState {
             await queue.updateSettings(
                 globalSpeedLimitMBps: globalSpeedLimitMBps,
                 customAria2Path: customAria2Path,
-                customYtDlpPath: customYtDlpPath
+                customYtDlpPath: customYtDlpPath,
+                youtubeCookies: youtubeCookieConfig
             )
             await queue.bootstrap()
         }
@@ -284,8 +309,14 @@ final class AppState {
         let limit = globalSpeedLimitMBps
         let path = customAria2Path
         let ytDlpPath = customYtDlpPath
+        let cookies = youtubeCookieConfig
         Task {
-            await queue.updateSettings(globalSpeedLimitMBps: limit, customAria2Path: path, customYtDlpPath: ytDlpPath)
+            await queue.updateSettings(
+                globalSpeedLimitMBps: limit,
+                customAria2Path: path,
+                customYtDlpPath: ytDlpPath,
+                youtubeCookies: cookies
+            )
         }
     }
 }

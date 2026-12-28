@@ -367,4 +367,61 @@ final class FlowdownTests: XCTestCase {
         let actualDigest = try FileVerifier.computeSHA256(at: multiURL)
         XCTAssertEqual(actualDigest, expectedDigest)
     }
+
+    func testYtDlpArgumentsWithCookieConfigs() {
+        let pageURL = URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")!
+        let noProxy = SystemProxyConfig(httpProxy: nil, httpsProxy: nil)
+
+        // .none -> no cookie flags
+        let noneArgs = YtDlpExtractor.arguments(for: pageURL, proxy: noProxy, cookies: .none)
+        XCTAssertFalse(noneArgs.contains("--cookies-from-browser"))
+        XCTAssertFalse(noneArgs.contains("--cookies"))
+        XCTAssertEqual(noneArgs.suffix(2), ["--", pageURL.absoluteString])
+
+        // .browser(.chrome) -> --cookies-from-browser chrome
+        let browserArgs = YtDlpExtractor.arguments(for: pageURL, proxy: noProxy, cookies: .browser(.chrome))
+        XCTAssertEqual(browserArgs.firstIndex(of: "--cookies-from-browser").map { browserArgs[$0 + 1] }, "chrome")
+        XCTAssertFalse(browserArgs.contains("--cookies"))
+        XCTAssertEqual(browserArgs.suffix(2), ["--", pageURL.absoluteString])
+
+        // .file("/tmp/yt-cookies.txt") -> --cookies /tmp/yt-cookies.txt
+        let fileArgs = YtDlpExtractor.arguments(for: pageURL, proxy: noProxy, cookies: .file("  /tmp/yt-cookies.txt \n"))
+        XCTAssertEqual(fileArgs.firstIndex(of: "--cookies").map { fileArgs[$0 + 1] }, "/tmp/yt-cookies.txt")
+        XCTAssertFalse(fileArgs.contains("--cookies-from-browser"))
+        XCTAssertEqual(fileArgs.suffix(2), ["--", pageURL.absoluteString])
+
+        // .file with whitespace-only path -> omitted cleanly
+        let emptyFileArgs = YtDlpExtractor.arguments(for: pageURL, proxy: noProxy, cookies: .file("   "))
+        XCTAssertFalse(emptyFileArgs.contains("--cookies"))
+        XCTAssertFalse(emptyFileArgs.contains("--cookies-from-browser"))
+
+        // Config builder round-trip
+        XCTAssertEqual(
+            YouTubeCookieConfig.from(mode: .browser, browser: .safari, filePath: "/tmp/ignored.txt"),
+            .browser(.safari)
+        )
+        XCTAssertEqual(
+            YouTubeCookieConfig.from(mode: .file, browser: .chrome, filePath: "/tmp/c.txt"),
+            .file("/tmp/c.txt")
+        )
+        XCTAssertEqual(
+            YouTubeCookieConfig.from(mode: .none, browser: .chrome, filePath: "/tmp/c.txt"),
+            .none
+        )
+    }
+
+    func testYouTubeAuthRequiredErrorDetection() {
+        XCTAssertTrue(YtDlpExtractor.isYouTubeAuthRequired(
+            in: "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication."
+        ))
+        XCTAssertTrue(YtDlpExtractor.isYouTubeAuthRequired(
+            in: "Sign in to confirm you’re not a bot"
+        ))
+        XCTAssertTrue(YtDlpExtractor.isYouTubeAuthRequired(
+            in: "Please pass --cookies-from-browser chrome"
+        ))
+        XCTAssertFalse(YtDlpExtractor.isYouTubeAuthRequired(
+            in: "ERROR: [youtube] x: Video unavailable"
+        ))
+    }
 }

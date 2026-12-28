@@ -117,6 +117,36 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker("登录态（Cookies）", selection: $state.youtubeCookieMode) {
+                    ForEach(YouTubeCookieMode.allCases) { mode in
+                        Text(mode.displayTitle).tag(mode)
+                    }
+                }
+
+                if appState.youtubeCookieMode == .browser {
+                    Picker("浏览器", selection: $state.youtubeCookieBrowser) {
+                        ForEach(YouTubeCookieBrowser.allCases) { browser in
+                            Text(browser.displayName).tag(browser)
+                        }
+                    }
+
+                    Text("读取 Chrome / Edge / Brave / Chromium 等浏览器 Cookies 时系统可能弹出钥匙串授权；读取 Safari 需在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中授予 Flowdown 权限。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if appState.youtubeCookieMode == .file {
+                    HStack {
+                        TextField("选择 Netscape 格式 cookies.txt 文件", text: $state.youtubeCookieFilePath)
+                            .textFieldStyle(.roundedBorder)
+                        Button("选择…") {
+                            if let path = pickExecutable() { appState.youtubeCookieFilePath = path }
+                        }
+                    }
+
+                    Text("请导入 Netscape 格式的 cookies.txt 文件；Flowdown 仅向 yt-dlp 传递文件路径，不会将 Cookie 内容写入日志。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
                 Toggle("切回窗口时识别剪贴板中的 YouTube 链接", isOn: $state.detectsClipboardLinks)
             }
 
@@ -134,7 +164,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 530)
+        .frame(width: 520, height: 610)
         .task {
             await refreshResolvedPath()
             refreshYtDlpPath()
